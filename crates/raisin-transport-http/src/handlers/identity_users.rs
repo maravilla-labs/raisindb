@@ -357,6 +357,7 @@ pub async fn update_identity_user(
     if let Some(password) = req.password.as_deref() {
         crate::handlers::identity_auth::helpers::validate_password(password)?;
         let hash = raisin_rocksdb::repositories::IdentityRepository::hash_password(password)
+            .await
             .map_err(|e| {
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -648,13 +649,15 @@ pub async fn create_identity_user(
     }
 
     // Hash password and set local credentials
-    let password_hash = IdentityRepository::hash_password(&req.password).map_err(|e| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "PASSWORD_HASH_ERROR",
-            format!("Failed to hash password: {}", e),
-        )
-    })?;
+    let password_hash = IdentityRepository::hash_password(&req.password)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PASSWORD_HASH_ERROR",
+                format!("Failed to hash password: {}", e),
+            )
+        })?;
     identity.local_credentials = Some(LocalCredentials::new(password_hash));
     identity.updated_at = Some(StorageTimestamp::now());
 

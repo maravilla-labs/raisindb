@@ -273,7 +273,6 @@ async fn authenticate_owner(
     branch: &str,
 ) -> Result<ResourceOwner, Response> {
     use raisin_auth::authserver::grant_scopes;
-    use raisin_auth::strategies::LocalStrategy;
     use raisin_core::PermissionService;
 
     use crate::handlers::identity_auth::helpers::extract_repos;
@@ -302,7 +301,8 @@ async fn authenticate_owner(
         Some(c) if !c.is_locked() => c,
         _ => return Err(access_denied()),
     };
-    if !LocalStrategy::verify_password(&form.password, &credentials.password_hash) {
+    // bcrypt on the blocking pool: inline, each sign-in froze every request of the server for ~190 ms.
+    if !raisin_auth::password::verify_password(&form.password, &credentials.password_hash).await {
         let _ = repos
             .identity
             .record_failed_login(tenant_id, &identity.identity_id, 5, 15)

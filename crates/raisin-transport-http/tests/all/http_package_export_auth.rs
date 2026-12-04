@@ -75,6 +75,7 @@ async fn fixture(label: &str) -> Fixture {
                 can_impersonate: false,
             },
         )
+        .await
         .unwrap();
     let api_key = auth
         .create_api_key(TENANT, &admin_user.user_id, "pkgsec")

@@ -11,7 +11,7 @@ use raisin_embeddings::storage::{Result, StorageError, TenantEmbeddingConfigStor
 use raisin_hnsw::{IndexSpec, IndexSpecResolver, PartitionId};
 use rocksdb::DB;
 use std::sync::Arc;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 /// RocksDB-backed implementation of tenant embedding configuration storage.
 ///
@@ -59,7 +59,7 @@ impl TenantEmbeddingConfigStore for TenantEmbeddingConfigRepository {
 
         match self.db.get_cf(cf, key) {
             Ok(Some(bytes)) => {
-                info!("Retrieved embedding config for tenant: {}", tenant_id);
+                debug!("Retrieved embedding config for tenant: {}", tenant_id);
 
                 // Deserialize using MessagePack
                 let config: TenantEmbeddingConfig = rmp_serde::from_slice(&bytes)
@@ -68,7 +68,7 @@ impl TenantEmbeddingConfigStore for TenantEmbeddingConfigRepository {
                 Ok(Some(config))
             }
             Ok(None) => {
-                info!("No embedding config found for tenant: {}", tenant_id);
+                debug!("No embedding config found for tenant: {}", tenant_id);
                 Ok(None)
             }
             Err(e) => {

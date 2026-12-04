@@ -4,7 +4,6 @@
 
 use super::IdentityRepository;
 use crate::keys;
-use raisin_auth::strategies::LocalStrategy;
 use raisin_error::Result;
 use raisin_models::auth::LocalCredentials;
 use tracing::info;
@@ -12,9 +11,10 @@ use tracing::info;
 impl IdentityRepository {
     /// Hash a password for storage.
     ///
-    /// Uses bcrypt with the default cost factor.
-    pub fn hash_password(password: &str) -> Result<String> {
-        LocalStrategy::hash_password(password)
+    /// Uses bcrypt with the default cost factor, on tokio's blocking pool (~190 ms of CPU: inline it stalls every
+    /// request of the server; see `raisin_auth::password`).
+    pub async fn hash_password(password: &str) -> Result<String> {
+        raisin_auth::password::hash_password(password).await
     }
 
     /// Verify a password against an identity's stored credentials.
@@ -47,10 +47,7 @@ impl IdentityRepository {
             ));
         }
 
-        Ok(LocalStrategy::verify_password(
-            password,
-            &credentials.password_hash,
-        ))
+        Ok(raisin_auth::password::verify_password(password, &credentials.password_hash).await)
     }
 
     /// Set local credentials for an identity.
@@ -68,7 +65,7 @@ impl IdentityRepository {
             raisin_error::Error::NotFound(format!("Identity {} not found", identity_id))
         })?;
 
-        let password_hash = Self::hash_password(password)?;
+        let password_hash = Self::hash_password(password).await?;
 
         if require_change {
             identity.local_credentials =

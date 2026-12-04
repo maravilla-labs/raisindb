@@ -72,6 +72,7 @@
 pub mod authserver;
 pub mod cache;
 pub mod jobs;
+pub mod password;
 pub mod strategies;
 pub mod strategy;
 

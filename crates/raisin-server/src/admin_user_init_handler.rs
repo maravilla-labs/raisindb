@@ -78,11 +78,15 @@ impl AdminUserInitHandler {
         // Check if we have a predefined initial password
         if let Some(ref password) = self.initial_password {
             // Use the provided password
-            match self.auth_service.create_superadmin_with_password(
-                tenant_id.to_string(),
-                "admin".to_string(),
-                password.clone(),
-            ) {
+            match self
+                .auth_service
+                .create_superadmin_with_password(
+                    tenant_id.to_string(),
+                    "admin".to_string(),
+                    password.clone(),
+                )
+                .await
+            {
                 Ok(user) => {
                     // Log success with the provided password
                     warn!(
@@ -123,6 +127,7 @@ impl AdminUserInitHandler {
             match self
                 .auth_service
                 .create_superadmin(tenant_id.to_string(), "admin".to_string())
+                .await
             {
                 Ok((user, password)) => {
                     // Log the initial password (will be printed to console/logs)

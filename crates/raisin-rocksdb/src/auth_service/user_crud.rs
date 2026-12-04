@@ -5,8 +5,24 @@ use raisin_error::Result;
 use raisin_models::admin_user::{AdminAccessFlags, DatabaseAdminUser};
 
 impl AuthService {
-    /// Create a new admin user
-    pub fn create_user(
+    /// Create a new admin user. The bcrypt hash runs on tokio's blocking pool (see [`Self::authenticate`]).
+    pub async fn create_user(
+        &self,
+        tenant_id: String,
+        username: String,
+        email: Option<String>,
+        password: String,
+        access_flags: AdminAccessFlags,
+    ) -> Result<DatabaseAdminUser> {
+        let this = self.clone();
+        raisin_auth::password::off_runtime(move || {
+            this.create_user_blocking(tenant_id, username, email, password, access_flags)
+        })
+        .await
+    }
+
+    /// [`Self::create_user`] for a caller that is already on a blocking thread.
+    pub fn create_user_blocking(
         &self,
         tenant_id: String,
         username: String,
@@ -32,33 +48,39 @@ impl AuthService {
         Ok(user)
     }
 
-    /// Create a superadmin user with a generated password
+    /// Create a superadmin user with a generated password. The bcrypt hash and its check run on tokio's blocking
+    /// pool (see [`Self::authenticate`]).
     ///
     /// Returns (user, plain_password) - the plain password should be logged and then discarded
-    pub fn create_superadmin(
+    pub async fn create_superadmin(
+        &self,
+        tenant_id: String,
+        username: String,
+    ) -> Result<(DatabaseAdminUser, String)> {
+        let this = self.clone();
+        raisin_auth::password::off_runtime(move || {
+            this.create_superadmin_blocking(tenant_id, username)
+        })
+        .await
+    }
+
+    /// [`Self::create_superadmin`] for a caller that is already on a blocking thread.
+    pub fn create_superadmin_blocking(
         &self,
         tenant_id: String,
         username: String,
     ) -> Result<(DatabaseAdminUser, String)> {
         // Generate random password
         let password = Self::generate_password();
-        eprintln!("create_superadmin: Generated password: {}", password);
 
         // Hash password
         let password_hash = Self::hash_password(&password)?;
-        eprintln!(
-            "create_superadmin: Password hash: {}...",
-            &password_hash.chars().take(20).collect::<String>()
-        );
 
         // Immediately verify that the hash can be verified
-        let verify_check = Self::verify_password(&password, &password_hash)?;
-        eprintln!(
-            "create_superadmin: Immediate verification check: {}",
-            verify_check
-        );
-        if !verify_check {
-            eprintln!("CRITICAL: Password hash verification failed immediately after hashing!");
+        if !Self::verify_password(&password, &password_hash)? {
+            tracing::error!(
+                "superadmin password hash failed verification immediately after hashing"
+            );
         }
 
         // Generate user ID
@@ -73,10 +95,25 @@ impl AuthService {
         Ok((user, password))
     }
 
-    /// Create a superadmin user with a specific password
+    /// Create a superadmin user with a specific password. The bcrypt hash runs on tokio's blocking pool (see
+    /// [`Self::authenticate`]).
     ///
     /// Returns the created user - password validation is performed
-    pub fn create_superadmin_with_password(
+    pub async fn create_superadmin_with_password(
+        &self,
+        tenant_id: String,
+        username: String,
+        password: String,
+    ) -> Result<DatabaseAdminUser> {
+        let this = self.clone();
+        raisin_auth::password::off_runtime(move || {
+            this.create_superadmin_with_password_blocking(tenant_id, username, password)
+        })
+        .await
+    }
+
+    /// [`Self::create_superadmin_with_password`] for a caller that is already on a blocking thread.
+    pub fn create_superadmin_with_password_blocking(
         &self,
         tenant_id: String,
         username: String,

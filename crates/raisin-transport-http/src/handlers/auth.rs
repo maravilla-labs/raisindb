@@ -109,6 +109,7 @@ pub async fn authenticate(
     // Authenticate user (errors automatically converted via From impl)
     let (user, token) = auth_service
         .authenticate(&tenant_id, &req.username, &req.password, req.interface)
+        .await
         .map_err(ApiError::from)?;
 
     // Decode token to get expiry
@@ -170,6 +171,7 @@ pub async fn change_password(
 
     auth_service
         .change_password(&tenant_id, username, &req.old_password, &req.new_password)
+        .await
         .map_err(ApiError::from)?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -395,6 +397,7 @@ pub async fn cli_auth_login(
             &form.password,
             AdminInterface::Cli,
         )
+        .await
         .map_err(ApiError::from)?;
 
     // Deliver the token from the browser, not the server: the server cannot reach the user's

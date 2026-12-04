@@ -104,6 +104,7 @@ async fn env(label: &str) -> Env {
                 can_impersonate: false,
             },
         )
+        .await
         .unwrap();
     let admin_key = auth
         .create_api_key(TENANT, &user.user_id, "admin-own")

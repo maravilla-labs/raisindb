@@ -80,13 +80,15 @@ async fn create_identity_and_session(
     identity.display_name = req.display_name.clone();
 
     // Hash password and set local credentials
-    let password_hash = IdentityRepository::hash_password(&req.password).map_err(|e| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "PASSWORD_HASH_ERROR",
-            format!("Failed to hash password: {}", e),
-        )
-    })?;
+    let password_hash = IdentityRepository::hash_password(&req.password)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "PASSWORD_HASH_ERROR",
+                format!("Failed to hash password: {}", e),
+            )
+        })?;
     identity.local_credentials = Some(LocalCredentials::new(password_hash));
 
     // Save identity
@@ -131,8 +133,6 @@ async fn verify_credentials_and_create_session(
     remember_me: bool,
     policy: &EffectiveAuthPolicy,
 ) -> Result<(Identity, Session, StorageTimestamp), ApiError> {
-    use raisin_auth::strategies::LocalStrategy;
-
     // Find identity by email
     let identity = repos
         .identity
@@ -181,7 +181,8 @@ async fn verify_credentials_and_create_session(
     }
 
     // Verify password
-    if !LocalStrategy::verify_password(password, &credentials.password_hash) {
+    // bcrypt on the blocking pool: inline, each sign-in froze every request of the server for ~190 ms.
+    if !raisin_auth::password::verify_password(password, &credentials.password_hash).await {
         // Record failed login attempt
         let _ = repos
             .identity

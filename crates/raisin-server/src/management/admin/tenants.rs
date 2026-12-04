@@ -67,6 +67,7 @@ pub async fn provision_tenant(
             ADMIN_USERNAME.to_string(),
             password.clone(),
         )
+        .await
         .map_err(|e| {
             tracing::error!(
                 tenant_id = %req.tenant_id,

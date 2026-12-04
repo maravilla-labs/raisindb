@@ -45,10 +45,12 @@ pub async fn reset_admin_password(
     };
 
     let new_password = nanoid::nanoid!(24);
-    let new_hash = AuthService::hash_password(&new_password).map_err(|e| {
-        tracing::error!(error = %e, "Failed to hash new admin password");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let new_hash = AuthService::hash_password_async(&new_password)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Failed to hash new admin password");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
 
     let mut updated = user.clone();
     updated.password_hash = new_hash;

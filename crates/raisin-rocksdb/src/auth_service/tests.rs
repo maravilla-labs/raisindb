@@ -58,7 +58,7 @@ fn test_create_superadmin() {
     let (_dir, service) = create_test_service();
 
     let (user, password) = service
-        .create_superadmin("default".to_string(), "admin".to_string())
+        .create_superadmin_blocking("default".to_string(), "admin".to_string())
         .unwrap();
 
     assert_eq!(user.username, "admin");
@@ -76,12 +76,12 @@ fn test_authenticate() {
 
     // Create a user
     let (user, password) = service
-        .create_superadmin("default".to_string(), "testuser".to_string())
+        .create_superadmin_blocking("default".to_string(), "testuser".to_string())
         .unwrap();
 
     // Authenticate successfully
     let (auth_user, token) = service
-        .authenticate("default", "testuser", &password, AdminInterface::Console)
+        .authenticate_blocking("default", "testuser", &password, AdminInterface::Console)
         .unwrap();
 
     assert_eq!(auth_user.username, "testuser");
@@ -98,10 +98,10 @@ fn test_authenticate_wrong_password() {
     let (_dir, service) = create_test_service();
 
     service
-        .create_superadmin("default".to_string(), "testuser".to_string())
+        .create_superadmin_blocking("default".to_string(), "testuser".to_string())
         .unwrap();
 
-    let result = service.authenticate(
+    let result = service.authenticate_blocking(
         "default",
         "testuser",
         "wrong_password",
@@ -116,22 +116,23 @@ fn test_change_password() {
     let (_dir, service) = create_test_service();
 
     let (user, old_password) = service
-        .create_superadmin("default".to_string(), "testuser".to_string())
+        .create_superadmin_blocking("default".to_string(), "testuser".to_string())
         .unwrap();
 
     let new_password = "NewValidPassword123!";
 
     // Change password
     service
-        .change_password("default", "testuser", &old_password, new_password)
+        .change_password_blocking("default", "testuser", &old_password, new_password)
         .unwrap();
 
     // Verify new password works
-    let result = service.authenticate("default", "testuser", new_password, AdminInterface::Console);
+    let result =
+        service.authenticate_blocking("default", "testuser", new_password, AdminInterface::Console);
     assert!(result.is_ok());
 
     // Verify old password doesn't work
-    let result = service.authenticate(
+    let result = service.authenticate_blocking(
         "default",
         "testuser",
         &old_password,

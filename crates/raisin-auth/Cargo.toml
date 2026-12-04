@@ -17,7 +17,8 @@ raisin-crypto = { path = "../raisin-crypto" }
 raisin-locks = { path = "../raisin-locks" }
 
 # Async runtime
-tokio = { workspace = true, features = ["sync"] }
+# `rt`: password hashing runs on the blocking pool (src/password.rs).
+tokio = { workspace = true, features = ["sync", "rt"] }
 async-trait = { workspace = true }
 
 # Serialization

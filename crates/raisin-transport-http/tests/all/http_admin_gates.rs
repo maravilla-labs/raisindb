@@ -47,6 +47,7 @@ async fn app_with_credentials(label: &str) -> (axum::Router, Credentials) {
                 can_impersonate: false,
             },
         )
+        .await
         .unwrap();
     let credentials = Credentials {
         admin_jwt: auth.generate_token(&user).unwrap(),

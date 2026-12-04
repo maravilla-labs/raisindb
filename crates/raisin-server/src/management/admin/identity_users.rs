@@ -118,6 +118,7 @@ pub async fn create_identity_user(
     }
 
     let password_hash = IdentityRepository::hash_password(&req.password)
+        .await
         .map_err(|e| ApiError::internal(format!("Failed to hash password: {}", e)))?;
     identity.local_credentials = Some(if req.must_change_password.unwrap_or(false) {
         LocalCredentials::new_with_change_required(password_hash)

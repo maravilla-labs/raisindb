@@ -12,6 +12,13 @@ impl AuthService {
             .map_err(|e| raisin_error::Error::Backend(format!("Failed to hash password: {}", e)))
     }
 
+    /// [`Self::hash_password`] on tokio's blocking pool: the form for async code (a bcrypt hash is ~190 ms of
+    /// CPU and stalls every request when run inline).
+    pub async fn hash_password_async(password: &str) -> Result<String> {
+        let password = password.to_owned();
+        raisin_auth::password::off_runtime(move || Self::hash_password(&password)).await
+    }
+
     /// Verify a password against a bcrypt hash
     pub fn verify_password(password: &str, hash: &str) -> Result<bool> {
         verify(password, hash)

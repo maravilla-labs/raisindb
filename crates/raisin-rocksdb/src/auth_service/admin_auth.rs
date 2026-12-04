@@ -7,70 +7,65 @@ use raisin_error::Result;
 use raisin_models::admin_user::{AdminInterface, DatabaseAdminUser};
 
 impl AuthService {
-    /// Authenticate a user with username and password
-    pub fn authenticate(
+    /// Authenticate a user with username and password.
+    ///
+    /// The bcrypt verify (~190 ms) runs on tokio's blocking pool: inline it froze every request of the server,
+    /// `/health` included, for the length of each sign-in. Same checks, same errors, same order as
+    /// [`Self::authenticate_blocking`], which it runs.
+    pub async fn authenticate(
         &self,
         tenant_id: &str,
         username: &str,
         password: &str,
         interface: AdminInterface,
     ) -> Result<(DatabaseAdminUser, String)> {
-        // DEBUG: Log authentication attempt
-        eprintln!(
-            "authenticate() called: tenant={}, username={}",
-            tenant_id, username
+        let this = self.clone();
+        let (tenant_id, username, password) = (
+            tenant_id.to_owned(),
+            username.to_owned(),
+            password.to_owned(),
         );
+        raisin_auth::password::off_runtime(move || {
+            this.authenticate_blocking(&tenant_id, &username, &password, interface)
+        })
+        .await
+    }
 
+    /// [`Self::authenticate`] for a caller that is already on a blocking thread (never an async handler).
+    pub fn authenticate_blocking(
+        &self,
+        tenant_id: &str,
+        username: &str,
+        password: &str,
+        interface: AdminInterface,
+    ) -> Result<(DatabaseAdminUser, String)> {
         // Get user from store
-        let user_result = self.store.get_user(tenant_id, username)?;
-        eprintln!("get_user() returned: {:?}", user_result.is_some());
-
-        let mut user = user_result.ok_or_else(|| {
-            eprintln!("User not found in store - returning Unauthorized");
+        let mut user = self.store.get_user(tenant_id, username)?.ok_or_else(|| {
             raisin_error::Error::Unauthorized("Invalid username or password".to_string())
         })?;
 
-        eprintln!(
-            "User found: username={}, user_id={}",
-            user.username, user.user_id
-        );
-
         // Check if user is active
-        eprintln!("Checking if user is active: {}", user.is_active);
         if !user.is_active {
-            eprintln!("User account is disabled");
             return Err(raisin_error::Error::Unauthorized(
                 "User account is disabled".to_string(),
             ));
         }
 
         // Verify password
-        eprintln!("Verifying password...");
-        eprintln!(
-            "Password hash from DB: {}...",
-            &user.password_hash.chars().take(20).collect::<String>()
-        );
-        eprintln!("Password provided length: {}", password.len());
         let password_valid = Self::verify_password(password, &user.password_hash)?;
-        eprintln!("Password verification result: {}", password_valid);
         if !password_valid {
-            eprintln!("Password verification failed");
             return Err(raisin_error::Error::Unauthorized(
                 "Invalid username or password".to_string(),
             ));
         }
-        eprintln!("Password verified successfully");
 
         // Check if user has access to the requested interface
-        eprintln!("Checking interface access for: {:?}", interface);
         if !user.can_access(interface) {
-            eprintln!("User does not have access to interface: {:?}", interface);
             return Err(raisin_error::Error::Forbidden(format!(
                 "User does not have {:?} access",
                 interface
             )));
         }
-        eprintln!("Interface access granted");
 
         // Record login
         user.record_login();
@@ -117,8 +112,29 @@ impl AuthService {
         Ok(token_data.claims)
     }
 
-    /// Change a user's password
-    pub fn change_password(
+    /// Change a user's password. Verify and hash run on tokio's blocking pool (see [`Self::authenticate`]).
+    pub async fn change_password(
+        &self,
+        tenant_id: &str,
+        username: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<()> {
+        let this = self.clone();
+        let (tenant_id, username, old_password, new_password) = (
+            tenant_id.to_owned(),
+            username.to_owned(),
+            old_password.to_owned(),
+            new_password.to_owned(),
+        );
+        raisin_auth::password::off_runtime(move || {
+            this.change_password_blocking(&tenant_id, &username, &old_password, &new_password)
+        })
+        .await
+    }
+
+    /// [`Self::change_password`] for a caller that is already on a blocking thread.
+    pub fn change_password_blocking(
         &self,
         tenant_id: &str,
         username: &str,

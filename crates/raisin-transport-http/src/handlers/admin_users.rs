@@ -228,6 +228,7 @@ pub async fn create_admin_user(
             req.password,
             req.access_flags,
         )
+        .await
         .map_err(ApiError::from)?;
 
     Ok((StatusCode::CREATED, Json(AdminUserResponse::from(user))))

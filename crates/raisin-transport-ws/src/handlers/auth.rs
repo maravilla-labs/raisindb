@@ -46,6 +46,7 @@ where
                     &payload.password,
                     raisin_models::admin_user::AdminInterface::Console,
                 )
+                .await
                 .map_err(|e| {
                     WsError::AuthError(crate::auth::AuthError::InvalidToken(e.to_string()))
                 })?;

@@ -26,6 +26,7 @@ mod encrypted_fields_event_handler;
 mod flow_sweeper;
 mod function_module_event_handler;
 mod log_rotation;
+mod log_writer;
 mod management;
 #[cfg(feature = "storage-rocksdb")]
 mod migrations;
@@ -135,31 +136,40 @@ async fn async_main() {
             }
         }
     });
-    match log_file {
+    // Log lines are written by one `log-writer` thread, never on a request thread (`log_writer.rs`). The guard
+    // lives to the end of `async_main` and drains the queue then.
+    let _log_guard = match log_file {
         Some(file) => {
+            use tracing_subscriber::fmt::MakeWriter;
+            let (writer, guard) = log_writer::non_blocking(file.make_writer());
             tracing_subscriber::registry()
                 .with(env_filter)
                 .with(
                     tracing_subscriber::fmt::layer()
                         .with_ansi(false)
-                        .with_writer(file),
+                        .with_writer(writer),
                 )
                 .init();
             // A panic message goes to stderr, which no longer ends up next to
             // the log; record it in the log as well.
+            let flusher = guard.flusher();
             let default_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 tracing::error!(panic = %info, "panic");
+                flusher.flush();
                 default_hook(info);
             }));
+            guard
         }
         None => {
+            let (writer, guard) = log_writer::non_blocking(std::io::stdout());
             tracing_subscriber::registry()
                 .with(env_filter)
-                .with(tracing_subscriber::fmt::layer())
+                .with(tracing_subscriber::fmt::layer().with_writer(writer))
                 .init();
+            guard
         }
-    }
+    };
 
     tracing::info!("RaisinDB Server starting...");
     tracing::info!("  HTTP Port: {}", server_config.port);
