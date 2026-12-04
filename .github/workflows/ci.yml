@@ -201,7 +201,7 @@ jobs:
       # replies reaching only the owning session), and the conversation events
       # those replies travel as.
       - name: raisin-core visitor sessions and anonymous tool rights
-        run: cargo test -p raisin-core --lib -- rls_filter:: agent_auth::
+        run: "cargo test -p raisin-core --lib -- rls_filter:: agent_auth::"
 
       - name: raisin-core agent auth (visitor turns)
         run: cargo test -p raisin-core --test all agent_auth
