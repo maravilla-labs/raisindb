@@ -17,6 +17,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The runner's leptonica header uses `atomic_int` without including
+  # <stdatomic.h>; leptonica-sys's bindgen then fails with "unknown type name
+  # 'atomic_int'". Including it for bindgen is harmless on older headers.
+  BINDGEN_EXTRA_CLANG_ARGS: "-include stdatomic.h"
 
 jobs:
   check:
