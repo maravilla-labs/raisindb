@@ -214,9 +214,20 @@ impl PhysicalPlanner {
                 join_type,
                 condition,
             } => {
-                // Plan both inputs (pass through context)
-                let left_plan = self.plan_with_context(left, context)?;
-                let right_plan = self.plan_with_context(right, context)?;
+                // Plan both inputs WITHOUT the operators above the join.
+                //
+                // A LIMIT, ORDER BY or COUNT(*) above a join bounds or orders the
+                // JOIN's output, never an input's: which input rows survive the
+                // join is unknown until it runs. Passing `context` through gave a
+                // `PropertyIndexScan` under `… JOIN … WHERE … LIMIT 1` a `limit=1`,
+                // so it read ONE arbitrary candidate; when that one had no partner
+                // on the other side the query returned NO rows although matches
+                // existed (`LIMIT 2` too; `LIMIT 50` or an ORDER BY hid it). The
+                // revision scope still applies to both inputs.
+                let input_context =
+                    PlanContext::empty().with_historical_revision(context.historical_revision);
+                let left_plan = self.plan_with_context(left, &input_context)?;
+                let right_plan = self.plan_with_context(right, &input_context)?;
 
                 // Which table qualifiers does each side produce? Used to assign
                 // join-condition operands (including expression keys like
