@@ -212,6 +212,24 @@ jobs:
       - name: raisin-storage conversation events
         run: cargo test -p raisin-storage --lib conversation_events
 
+      # Password hashing stays off the request threads (a hash is about 190 ms
+      # and froze all HTTP traffic when it ran inline), and a LIMIT above a JOIN
+      # must not bound the join's inputs.
+      - name: raisin-auth password hashing off the runtime
+        run: cargo test -p raisin-auth --lib password
+
+      - name: raisin-rocksdb admin auth
+        run: cargo test -p raisin-rocksdb --lib auth_service
+
+      - name: raisin-sql-execution LIMIT above a JOIN
+        run: cargo test -p raisin-sql-execution --test all limit_over_join
+
+      - name: raisin-server builds, log writer
+        run: cargo test -p raisin-server --bin raisin-server log_writer
+
+      - name: raisin-transport-http admin gates and scoped keys
+        run: cargo test -p raisin-transport-http --test all -- http_admin_gates http_scoped_api_keys http_package_export_auth
+
   embedding-tests:
     name: Embedding tests
     # Manual only, like the auth job and for the same reason: raisin-rocksdb and
