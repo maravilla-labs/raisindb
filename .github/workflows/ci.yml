@@ -215,6 +215,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p raisin-rocksdb --lib resumable_upload
 
+      - name: raisin-transport-http MCP tools report their caller
+        if: ${{ !cancelled() }}
+        run: cargo test -p raisin-transport-http --lib mcp::services::invoker
+
       - name: raisin-sql-execution COUNT(*) under RLS
         if: ${{ !cancelled() }}
         run: cargo test -p raisin-sql-execution --test all count_scan_rls
