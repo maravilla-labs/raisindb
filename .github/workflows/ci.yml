@@ -203,6 +203,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p raisin-transport-http --lib identity_auth
 
+      - name: raisin-core one strict content-type parse
+        if: ${{ !cancelled() }}
+        run: cargo test -p raisin-core --lib content_type
+
+      - name: raisin-transport-http stored files are nosniff, active types sandboxed, upload types normalised
+        if: ${{ !cancelled() }}
+        run: cargo test -p raisin-transport-http --lib -- blob_serve uploads::create
+
+      - name: raisin-rocksdb upload metadata cannot change the file properties
+        if: ${{ !cancelled() }}
+        run: cargo test -p raisin-rocksdb --lib resumable_upload
+
       - name: raisin-sql-execution COUNT(*) under RLS
         if: ${{ !cancelled() }}
         run: cargo test -p raisin-sql-execution --test all count_scan_rls

@@ -131,13 +131,30 @@ fn check_token_request(
     Ok(())
 }
 
+/// One strict reading of the requested type, stored normalised: the type the
+/// file is later served (and sandboxed) as is exactly this one, and an upload
+/// token's MIME allowance is checked against it. A value that is not one
+/// `type/subtype` is refused (415).
+fn normalize_request_content_type(req: &mut CreateUploadRequest) -> Result<(), ApiError> {
+    if let Some(raw) = req.content_type.take() {
+        req.content_type = Some(raisin_core::normalize_content_type(&raw).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "INVALID_CONTENT_TYPE",
+                "content_type must be one type/subtype",
+            )
+        })?);
+    }
+    Ok(())
+}
+
 /// POST /api/uploads - Create upload session
 pub async fn create_upload(
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
     auth: Option<Extension<AuthContext>>,
     headers: HeaderMap,
-    Json(req): Json<CreateUploadRequest>,
+    Json(mut req): Json<CreateUploadRequest>,
 ) -> Result<(StatusCode, Json<CreateUploadResponse>), ApiError> {
     let tenant_id = &tenant_info.tenant_id;
     let principal = principal(&state, &headers, &tenant_info, auth)?;
@@ -154,6 +171,8 @@ pub async fn create_upload(
             "Chunk size must be between 1 byte and 100MB",
         ));
     }
+
+    normalize_request_content_type(&mut req)?;
 
     let upload_id = nanoid::nanoid!();
     let now = Utc::now();
@@ -280,6 +299,31 @@ mod tests {
 
     fn code(r: Result<(), ApiError>) -> String {
         r.unwrap_err().code.clone()
+    }
+
+    #[test]
+    fn the_content_type_is_stored_normalised_or_refused() {
+        let mut r = req(serde_json::json!({"content_type": "Image/PNG"}));
+        assert!(normalize_request_content_type(&mut r).is_ok());
+        assert_eq!(r.content_type.as_deref(), Some("image/png"));
+
+        let mut r = req(serde_json::json!({"content_type": null}));
+        assert!(normalize_request_content_type(&mut r).is_ok());
+        assert_eq!(r.content_type, None);
+
+        for bad in [
+            "image/png, text/html",
+            " image/png",
+            "\"image/png\"",
+            "image",
+        ] {
+            let mut r = req(serde_json::json!({"content_type": bad}));
+            assert_eq!(
+                code(normalize_request_content_type(&mut r)),
+                "INVALID_CONTENT_TYPE",
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

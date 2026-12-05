@@ -41,7 +41,12 @@ export interface UploadOptions {
   path: string;
   /** Node type (default: "raisin:Asset") */
   nodeType?: string;
-  /** Additional metadata for the node */
+  /**
+   * Additional metadata for the node.
+   * Only plain values (string, number, boolean) are stored; the engine drops
+   * objects, arrays and null, and never lets them set `file`, `file_type` or
+   * `file_size`.
+   */
   metadata?: Record<string, unknown>;
   /** Chunk size in bytes (default: 10MB) */
   chunkSize?: number;
@@ -151,7 +156,12 @@ export interface CreateUploadRequest {
   node_type?: string;
   /** Chunk size in bytes */
   chunk_size?: number;
-  /** Additional metadata */
+  /**
+   * Additional metadata.
+   * Only plain values (string, number, boolean) are stored; the engine drops
+   * objects, arrays and null, and never lets them set `file`, `file_type` or
+   * `file_size`.
+   */
   metadata?: Record<string, unknown>;
 }
 
@@ -502,7 +512,12 @@ export interface BatchUploadOptions {
   pathResolver?: (file: { name: string; size: number }) => string;
   /** Node type (default: "raisin:Asset") */
   nodeType?: string;
-  /** Additional metadata for all nodes */
+  /**
+   * Additional metadata for all nodes.
+   * Only plain values (string, number, boolean) are stored; the engine drops
+   * objects, arrays and null, and never lets them set `file`, `file_type` or
+   * `file_size`.
+   */
   metadata?: Record<string, unknown>;
   /** Chunk size in bytes (default: 10MB) */
   chunkSize?: number;
