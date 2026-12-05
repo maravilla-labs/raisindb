@@ -139,6 +139,25 @@ pub fn to_property_value(literal: &Literal) -> Result<PropertyValue, String> {
     }
 }
 
+/// THE equality key of a value in a hash join or a hash semi-join (`IN (SELECT …)`).
+///
+/// Two values that SQL compares as equal must give the same key whatever
+/// literal type each side's expression produced: a stored `path` column reads
+/// as `Text`, while `PARENT(path)` returns `Path`, an integer literal is `Int`
+/// and an integer property `BigInt`. The key is the stored form
+/// ([`to_property_value`]: Text, Uuid and Path are all a string; Int and BigInt
+/// an integer), so `o.path = PARENT(s.path)` matches. The hash join used to
+/// fall back to the literal's Debug text (`Path("/o7")` against `"/o7"`) and
+/// the semi-join prefixed the type (`PATH:` against `TEXT:`), so such a join
+/// returned NO rows in every form, with or without a LIMIT. A literal with no
+/// stored form (an interval, an unbound parameter) keeps its Debug text.
+pub fn equality_key(literal: &Literal) -> String {
+    match to_property_value(literal) {
+        Ok(value) => format!("{value:?}"),
+        Err(_) => format!("{literal:?}"),
+    }
+}
+
 /// Infer the SQL DataType from a PropertyValue
 ///
 /// This is useful for schema inference and validation when reading data.

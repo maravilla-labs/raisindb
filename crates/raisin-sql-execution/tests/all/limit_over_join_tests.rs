@@ -9,6 +9,13 @@
 //! `ORDER BY` above the limit hid it. A CTE in place of the left table did not
 //! help: the main query's join still bounded its right input.
 //!
+//! A second defect hid the first in this test: the hash join keyed each value
+//! by its literal type's Debug text, so `o.path` (read as `Text`) never met
+//! `PARENT(s.path)` (a `Path`) and the plain join returned NO rows in every
+//! form; the hash semi-join (`PARENT(path) IN (SELECT path …)`) prefixed the type and
+//! failed the same way. Both now key by the stored value (`equality_key`). A CTE
+//! materialises `PARENT(path)` as a string first, which is why that form passed.
+//!
 //! The fixture is the smallest that reaches the property index on both sides:
 //! 50 paid orders, ONE seat, held by `me`, under order 7.
 
@@ -142,15 +149,26 @@ fn cte_sql(limit: usize) -> String {
     )
 }
 
+/// The seats whose order is paid: the outer key is `PARENT(path)` (a `Path`), the
+/// subquery's column a stored path (`Text`).
+fn in_sql(limit: usize) -> String {
+    format!(
+        "SELECT path FROM {WS} WHERE node_type = 'test:Seat' \
+         AND properties->>'holder'::String = 'me' \
+         AND PARENT(path) IN (SELECT path FROM {WS} \
+         WHERE properties->>'status'::String = 'paid') LIMIT {limit}"
+    )
+}
+
 /// Every form of the query, with and without a LIMIT, with its plan: a failure names
 /// all the forms that fail and shows how each was planned, not only the first.
-async fn check_forms(sys: &QueryEngine<Store>, forms: &[(&str, String)]) {
+async fn check_forms(sys: &QueryEngine<Store>, forms: &[(&str, String)], expected: &str) {
     let mut failures = Vec::new();
     for (name, sql) in forms {
         let found = paths(&rows(sys, sql).await);
         let plan = plan_of(&rows(sys, &format!("EXPLAIN {sql}")).await);
         eprintln!("--- {name}: {found:?}\n{sql}\n{plan}");
-        if found != vec!["/o7".to_string()] {
+        if found != vec![expected.to_string()] {
             failures.push(format!("{name}: {found:?}\n{sql}\n{plan}"));
         }
     }
@@ -187,7 +205,7 @@ async fn limit_over_a_join_returns_the_match() {
         "join, ON operands swapped, LIMIT 1",
         join_sql(1).replace("ON o.path = PARENT(s.path)", "ON PARENT(s.path) = o.path"),
     ));
-    check_forms(&sys, &forms).await;
+    check_forms(&sys, &forms, "/o7").await;
 }
 
 #[tokio::test]
@@ -204,6 +222,20 @@ async fn limit_over_a_cte_join_returns_the_match() {
 
 /// The plan shows why: the index scan under the join is unbounded, the LIMIT
 /// sits above the join.
+#[tokio::test]
+async fn a_semi_join_on_a_parent_path_returns_the_match() {
+    let (storage, _dir) = setup().await;
+    let sys = engine(&storage);
+    fixture(&sys).await;
+
+    let forms = vec![
+        ("IN subquery, no LIMIT", unlimited(in_sql(1))),
+        ("IN subquery, LIMIT 1", in_sql(1)),
+        ("IN subquery, LIMIT 50", in_sql(50)),
+    ];
+    check_forms(&sys, &forms, "/o7/s1").await;
+}
+
 #[tokio::test]
 async fn the_index_scan_under_a_join_carries_no_limit() {
     let (storage, _dir) = setup().await;

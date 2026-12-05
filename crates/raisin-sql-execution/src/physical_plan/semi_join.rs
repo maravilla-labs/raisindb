@@ -21,6 +21,7 @@
 use super::eval::eval_expr;
 use super::executor::{ExecutionContext, ExecutionError, RowStream};
 use super::operators::PhysicalPlan;
+use super::types::equality_key;
 use futures::stream::{self, StreamExt};
 use raisin_sql::analyzer::Literal;
 use raisin_storage::Storage;
@@ -58,7 +59,7 @@ pub async fn execute_hash_semi_join<
     for row_result in right_vec {
         let row = row_result?;
         let value = eval_expr(right_key, &row)?;
-        let key_string = value_to_hash_key(&value);
+        let key_string = equality_key(&value);
         value_set.insert(key_string);
     }
 
@@ -77,7 +78,7 @@ pub async fn execute_hash_semi_join<
     while let Some(row_result) = left_stream.next().await {
         let row = row_result?;
         let value = eval_expr(left_key, &row)?;
-        let key_string = value_to_hash_key(&value);
+        let key_string = equality_key(&value);
 
         let key_exists = value_set.contains(&key_string);
 
@@ -98,28 +99,4 @@ pub async fn execute_hash_semi_join<
 
     // Convert Vec<Row> to stream of Result<Row, ExecutionError>
     Ok(Box::pin(stream::iter(output_rows.into_iter().map(Ok))))
-}
-
-/// Convert a literal value to a hash key string
-///
-/// Creates a string representation of the value for hashing.
-/// This allows us to use a simple HashSet<String> without requiring
-/// Literal to implement Hash.
-fn value_to_hash_key(value: &Literal) -> String {
-    match value {
-        Literal::Null => "NULL".to_string(),
-        Literal::Boolean(b) => format!("BOOL:{}", b),
-        Literal::Int(i) => format!("INT:{}", i),
-        Literal::BigInt(i) => format!("BIGINT:{}", i),
-        Literal::Double(d) => format!("DOUBLE:{}", d),
-        Literal::Text(s) => format!("TEXT:{}", s),
-        Literal::Uuid(u) => format!("UUID:{}", u),
-        Literal::Path(p) => format!("PATH:{}", p),
-        Literal::Timestamp(t) => format!("TS:{}", t),
-        Literal::Interval(d) => format!("INTERVAL:{}", d),
-        Literal::JsonB(j) => format!("JSON:{}", j),
-        Literal::Geometry(g) => format!("GEOM:{:?}", g),
-        Literal::Vector(v) => format!("VEC:{:?}", v),
-        Literal::Parameter(p) => format!("PARAM:{}", p),
-    }
 }

@@ -20,6 +20,7 @@
 use super::eval::eval_expr;
 use super::executor::{ExecutionContext, ExecutionError, Row, RowStream};
 use super::operators::PhysicalPlan;
+use super::types::equality_key;
 use futures::stream::{self, StreamExt};
 use indexmap::IndexMap;
 use raisin_models::nodes::properties::PropertyValue;
@@ -256,80 +257,24 @@ async fn execute_hash_full_join(
 ///
 /// Evaluates the join key expressions on the row and returns their values.
 /// These values are used as the hash table key.
-fn extract_key_values(
-    row: &Row,
-    key_exprs: &[TypedExpr],
-) -> Result<Vec<PropertyValue>, ExecutionError> {
+fn extract_key_values(row: &Row, key_exprs: &[TypedExpr]) -> Result<Vec<Literal>, ExecutionError> {
     let mut values = Vec::with_capacity(key_exprs.len());
 
     for expr in key_exprs {
-        let value = eval_expr(expr, row)?;
-        // Convert Literal to PropertyValue for hashing
-        let prop_value = literal_to_property_value(&value);
-        values.push(prop_value);
+        values.push(eval_expr(expr, row)?);
     }
 
     Ok(values)
 }
 
-/// Convert values to a hash key string
-///
-/// Creates a string representation of the join key values for hashing.
-/// This allows us to use a simple HashMap<String, ...> without requiring
-/// PropertyValue to implement Hash and Eq.
-fn values_to_hash_key(values: &[PropertyValue]) -> String {
+/// The hash key of a row's join key values: each value's [`equality_key`],
+/// so a `Path` on one side meets the same string read as `Text` on the other.
+fn values_to_hash_key(values: &[Literal]) -> String {
     values
         .iter()
-        .map(|v| format!("{:?}", v))
+        .map(equality_key)
         .collect::<Vec<_>>()
         .join("\x00") // Use null byte as separator
-}
-
-/// Convert a Literal to PropertyValue
-fn literal_to_property_value(lit: &Literal) -> PropertyValue {
-    match lit {
-        Literal::Text(s) => PropertyValue::String(s.clone()),
-        Literal::Int(i) => PropertyValue::Integer(*i as i64),
-        Literal::BigInt(i) => PropertyValue::Integer(*i),
-        Literal::Double(d) => PropertyValue::Float(*d),
-        Literal::Boolean(b) => PropertyValue::Boolean(*b),
-        Literal::Null => PropertyValue::Null,
-        Literal::JsonB(j) => PropertyValue::Object(
-            j.as_object()
-                .map(|obj| {
-                    obj.iter()
-                        .map(|(k, v)| (k.clone(), json_to_property_value(v)))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        ),
-        _ => PropertyValue::String(format!("{:?}", lit)),
-    }
-}
-
-/// Convert JSON value to PropertyValue
-fn json_to_property_value(value: &serde_json::Value) -> PropertyValue {
-    match value {
-        serde_json::Value::Null => PropertyValue::Null,
-        serde_json::Value::Bool(b) => PropertyValue::Boolean(*b),
-        serde_json::Value::Number(n) => {
-            // Prefer integer if the number is a valid i64
-            if let Some(i) = n.as_i64() {
-                PropertyValue::Integer(i)
-            } else {
-                PropertyValue::Float(n.as_f64().unwrap_or(0.0))
-            }
-        }
-        serde_json::Value::String(s) => PropertyValue::String(s.clone()),
-        serde_json::Value::Array(arr) => {
-            PropertyValue::Array(arr.iter().map(json_to_property_value).collect())
-        }
-        serde_json::Value::Object(obj) => PropertyValue::Object(
-            obj.iter()
-                .map(|(k, v)| (k.clone(), json_to_property_value(v)))
-                .collect(),
-        ),
-    }
 }
 
 /// Merge two rows into one
@@ -354,35 +299,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_literal_to_property_value() {
-        assert_eq!(
-            literal_to_property_value(&Literal::Text("hello".to_string())),
-            PropertyValue::String("hello".to_string())
-        );
-        assert_eq!(
-            literal_to_property_value(&Literal::Int(42)),
-            PropertyValue::Integer(42)
-        );
-        assert_eq!(
-            literal_to_property_value(&Literal::Boolean(true)),
-            PropertyValue::Boolean(true)
-        );
-        assert_eq!(
-            literal_to_property_value(&Literal::Null),
-            PropertyValue::Null
-        );
-    }
-
-    #[test]
     fn test_values_to_hash_key() {
-        let values = vec![
-            PropertyValue::String("test".to_string()),
-            PropertyValue::Integer(42),
-        ];
+        let values = vec![Literal::Text("test".to_string()), Literal::Int(42)];
         let key = values_to_hash_key(&values);
         // Should create a deterministic string representation
         assert!(!key.is_empty());
         assert!(key.contains("test"));
+    }
+
+    #[test]
+    fn equal_values_of_different_literal_types_share_a_key() {
+        // `o.path = PARENT(s.path)`: the column reads as Text, PARENT returns Path.
+        assert_eq!(
+            values_to_hash_key(&[Literal::Path("/o7".to_string())]),
+            values_to_hash_key(&[Literal::Text("/o7".to_string())])
+        );
+        assert_eq!(
+            values_to_hash_key(&[Literal::Int(7)]),
+            values_to_hash_key(&[Literal::BigInt(7)])
+        );
+        assert_ne!(
+            values_to_hash_key(&[Literal::Text("/o7".to_string())]),
+            values_to_hash_key(&[Literal::Text("/o8".to_string())])
+        );
     }
 
     #[test]
