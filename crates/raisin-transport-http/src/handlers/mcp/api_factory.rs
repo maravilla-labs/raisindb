@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use raisin_functions::{
     execution::callbacks::create_production_callbacks, execution::ExecutionDependencies,
-    ExecutionContext, NetworkPolicy, RaisinFunctionApi, SecretPolicy,
+    types::FunctionCaller, ExecutionContext, NetworkPolicy, RaisinFunctionApi, SecretPolicy,
 };
 use raisin_models::auth::AuthContext;
 
@@ -37,6 +37,10 @@ pub(super) fn build_mcp_function_api(
     // which execute no function node of their own).
     secret_policy: SecretPolicy,
     auth_context: Option<AuthContext>,
+    // Who invoked the tool (`raisin.context.caller` of nested calls made
+    // through this API). Taken from the ORIGINAL request auth, so a
+    // `system`-context tool still knows its caller; `None` for discovery.
+    caller: Option<FunctionCaller>,
 ) -> Arc<RaisinFunctionApi> {
     let repo_id = repo.to_string();
     let tenant = tenant_id.to_string();
@@ -76,7 +80,9 @@ pub(super) fn build_mcp_function_api(
 
     Arc::new(
         RaisinFunctionApi::new(
-            ExecutionContext::new(tenant_id, repo, branch, "system").with_workspace(workspace),
+            ExecutionContext::new(tenant_id, repo, branch, "system")
+                .with_workspace(workspace)
+                .with_caller(caller),
             network_policy,
             callbacks,
         )

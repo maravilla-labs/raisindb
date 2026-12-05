@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use raisin_functions::types::FunctionCaller;
 use raisin_functions::{ExecutionContext, ExecutionResult, FunctionExecutor};
 use raisin_mcp::{FunctionInvoker, McpError, McpIdentity};
 use serde_json::Value;
@@ -166,16 +167,8 @@ impl HttpFunctionInvoker {
         // attribution (matches trigger evaluation's established convention).
         // "user" (the default) keeps executing as the calling identity, as
         // documented above.
-        let auth_for_execution = match loaded.metadata.execution_context {
-            raisin_functions::types::FunctionExecutionContext::System => {
-                let system = AuthContext::system();
-                Some(match auth.agent {
-                    Some(agent) => system.with_agent(agent),
-                    None => system,
-                })
-            }
-            raisin_functions::types::FunctionExecutionContext::User => Some(auth),
-        };
+        let (auth_for_execution, caller) =
+            execution_identity(auth, loaded.metadata.execution_context);
 
         let actor = match &auth_for_execution {
             Some(auth) => auth
@@ -187,7 +180,8 @@ impl HttpFunctionInvoker {
         };
         let mut context = ExecutionContext::new(&self.tenant_id, &self.repo, &self.branch, &actor)
             .with_workspace("functions")
-            .with_input(input);
+            .with_input(input)
+            .with_caller(Some(caller.clone()));
         if let Some(auth) = auth_for_execution.clone() {
             context = context.with_auth(auth);
         }
@@ -203,6 +197,7 @@ impl HttpFunctionInvoker {
             loaded.metadata.network_policy.clone(),
             loaded.metadata.secret_policy.clone(),
             auth_for_execution,
+            Some(caller),
         );
 
         FunctionExecutor::new()
@@ -210,6 +205,31 @@ impl HttpFunctionInvoker {
             .await
             .map_err(McpError::from)
     }
+}
+
+/// The identity a tool runs as, and the caller it reports.
+///
+/// `raisin.context.caller` is taken from the ORIGINAL request auth, before a
+/// `system` execution context replaces it: a staff-guarded tool declares
+/// `system` to reach across users and then checks who called it. Without the
+/// caller every such tool refused even a real administrator over MCP, while the
+/// same function worked over HTTP, which always set it.
+fn execution_identity(
+    auth: AuthContext,
+    execution_context: raisin_functions::types::FunctionExecutionContext,
+) -> (Option<AuthContext>, FunctionCaller) {
+    let caller = FunctionCaller::from_auth(Some(&auth));
+    let run_as = match execution_context {
+        raisin_functions::types::FunctionExecutionContext::System => {
+            let system = AuthContext::system();
+            match auth.agent {
+                Some(agent) => system.with_agent(agent),
+                None => system,
+            }
+        }
+        raisin_functions::types::FunctionExecutionContext::User => auth,
+    };
+    (Some(run_as), caller)
 }
 
 impl FunctionInvoker for HttpFunctionInvoker {
@@ -220,5 +240,51 @@ impl FunctionInvoker for HttpFunctionInvoker {
         input: Value,
     ) -> Pin<Box<dyn Future<Output = raisin_mcp::Result<ExecutionResult>> + Send + 'a>> {
         Box::pin(self.run(identity, name, input))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raisin_functions::types::FunctionExecutionContext;
+
+    fn admin() -> AuthContext {
+        AuthContext::for_user("u-admin")
+            .with_roles(vec!["studio_admin".to_string()])
+            .with_email("admin@example.test")
+            .with_home("/users/internal/u_admin")
+            .with_agent("mcp:workplace".to_string())
+    }
+
+    #[test]
+    fn a_system_tool_runs_as_the_system_and_still_reports_its_caller() {
+        let (run_as, caller) = execution_identity(admin(), FunctionExecutionContext::System);
+        let run_as = run_as.expect("an execution identity");
+        assert!(run_as.is_system);
+        assert_eq!(run_as.agent.as_deref(), Some("mcp:workplace"));
+
+        assert_eq!(caller.user_id.as_deref(), Some("u-admin"));
+        assert_eq!(caller.roles, vec!["studio_admin".to_string()]);
+        assert_eq!(caller.home.as_deref(), Some("/users/internal/u_admin"));
+        assert_eq!(caller.email.as_deref(), Some("admin@example.test"));
+        assert!(!caller.is_system);
+        assert!(!caller.anonymous);
+    }
+
+    #[test]
+    fn a_user_tool_runs_as_its_caller_and_reports_them() {
+        let (run_as, caller) = execution_identity(admin(), FunctionExecutionContext::User);
+        let run_as = run_as.expect("an execution identity");
+        assert_eq!(run_as.user_id.as_deref(), Some("u-admin"));
+        assert!(!run_as.is_system);
+        assert_eq!(caller.user_id.as_deref(), Some("u-admin"));
+        assert_eq!(caller.roles, vec!["studio_admin".to_string()]);
+    }
+
+    #[test]
+    fn an_anonymous_caller_is_reported_as_anonymous() {
+        let (_, caller) =
+            execution_identity(AuthContext::anonymous(), FunctionExecutionContext::System);
+        assert!(caller.anonymous);
     }
 }

@@ -240,6 +240,9 @@ async fn dispatch(
         Default::default(),
         Default::default(),
         caller_auth.clone(),
+        Some(raisin_functions::types::FunctionCaller::from_auth(
+            caller_auth.as_ref(),
+        )),
     );
 
     // Discovery backend: resolves the `raisin:McpServer` declaration (and any
@@ -257,6 +260,7 @@ async fn dispatch(
         Default::default(),
         Default::default(),
         Some(AuthContext::system()),
+        None,
     );
 
     // Custom function tools execute as the authenticated caller — with the SAME
