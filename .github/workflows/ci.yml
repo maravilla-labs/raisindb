@@ -189,16 +189,26 @@ jobs:
         with:
           shared-key: security-tests
 
+      # First, so a run answers it in minutes; --nocapture prints every form's
+      # rows and plan. A LIMIT above a JOIN must not bound the join's inputs.
+      - name: raisin-sql-execution LIMIT above a JOIN
+        run: cargo test -p raisin-sql-execution --test all limit_over_join -- --nocapture
+
       - name: raisin-models auth
+        # Runs after a failed step above too: one red test must not hide the others.
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-models --lib 'auth::'
 
       - name: raisin-transport-http identity_auth
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-transport-http --lib identity_auth
 
       - name: raisin-sql-execution COUNT(*) under RLS
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-sql-execution --test all count_scan_rls
 
       - name: raisin-sql-execution ai-tools retrieval SQL
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-sql-execution --test all rag_retrieval_sql
 
       # Anonymous visitor chat: the visitor zone in row-level security, the
@@ -206,33 +216,37 @@ jobs:
       # replies reaching only the owning session), and the conversation events
       # those replies travel as.
       - name: raisin-core visitor sessions and anonymous tool rights
+        if: ${{ !cancelled() }}
         run: "cargo test -p raisin-core --lib -- rls_filter:: agent_auth::"
 
       - name: raisin-core agent auth (visitor turns)
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-core --test all agent_auth
 
       - name: raisin-transport-ws visitor chat and token principals
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-transport-ws --lib
 
       - name: raisin-storage conversation events
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-storage --lib conversation_events
 
       # Password hashing stays off the request threads (a hash is about 190 ms
-      # and froze all HTTP traffic when it ran inline), and a LIMIT above a JOIN
-      # must not bound the join's inputs.
+      # and froze all HTTP traffic when it ran inline).
       - name: raisin-auth password hashing off the runtime
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-auth --lib password
 
       - name: raisin-rocksdb admin auth
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-rocksdb --lib auth_service
 
-      - name: raisin-sql-execution LIMIT above a JOIN
-        run: cargo test -p raisin-sql-execution --test all limit_over_join
-
       - name: raisin-server builds, log writer
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-server --bin raisin-server log_writer
 
       - name: raisin-transport-http admin gates and scoped keys
+        if: ${{ !cancelled() }}
         run: cargo test -p raisin-transport-http --test all -- http_admin_gates http_scoped_api_keys http_package_export_auth
 
   embedding-tests:

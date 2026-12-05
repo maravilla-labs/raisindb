@@ -142,16 +142,52 @@ fn cte_sql(limit: usize) -> String {
     )
 }
 
+/// Every form of the query, with and without a LIMIT, with its plan: a failure names
+/// all the forms that fail and shows how each was planned, not only the first.
+async fn check_forms(sys: &QueryEngine<Store>, forms: &[(&str, String)]) {
+    let mut failures = Vec::new();
+    for (name, sql) in forms {
+        let found = paths(&rows(sys, sql).await);
+        let plan = plan_of(&rows(sys, &format!("EXPLAIN {sql}")).await);
+        eprintln!("--- {name}: {found:?}\n{sql}\n{plan}");
+        if found != vec!["/o7".to_string()] {
+            failures.push(format!("{name}: {found:?}\n{sql}\n{plan}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} form(s) wrong:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+fn unlimited(sql: String) -> String {
+    sql.rsplit_once(" LIMIT ")
+        .map(|(head, _)| head.to_string())
+        .unwrap_or(sql)
+}
+
 #[tokio::test]
 async fn limit_over_a_join_returns_the_match() {
     let (storage, _dir) = setup().await;
     let sys = engine(&storage);
     fixture(&sys).await;
 
-    for limit in [1, 2, 50] {
-        let found = rows(&sys, &join_sql(limit)).await;
-        assert_eq!(paths(&found), vec!["/o7"], "LIMIT {limit}");
+    let mut forms = vec![("join, no LIMIT", unlimited(join_sql(1)))];
+    for (name, limit) in [
+        ("join, LIMIT 1", 1),
+        ("join, LIMIT 2", 2),
+        ("join, LIMIT 50", 50),
+    ] {
+        forms.push((name, join_sql(limit)));
     }
+    // the same join written from the other side
+    forms.push((
+        "join, ON operands swapped, LIMIT 1",
+        join_sql(1).replace("ON o.path = PARENT(s.path)", "ON PARENT(s.path) = o.path"),
+    ));
+    check_forms(&sys, &forms).await;
 }
 
 #[tokio::test]
