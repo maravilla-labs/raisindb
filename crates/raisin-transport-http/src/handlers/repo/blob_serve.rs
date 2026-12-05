@@ -78,13 +78,19 @@ pub(crate) async fn serve_blob(
     };
     let resolution = http_range::resolve(range, total);
 
+    // The type as the engine reads it (one strict parse), sent as exactly
+    // that: what decides the sandbox below is what the browser gets.
+    let content_type = raisin_core::content_type_or_octet_stream(Some(r.mime_type));
     let mut base = Response::builder()
-        .header(header::CONTENT_TYPE, r.mime_type)
+        .header(header::CONTENT_TYPE, content_type.as_str())
         .header(header::CONTENT_DISPOSITION, r.disposition)
         .header(header::CACHE_CONTROL, r.cache_control)
         // On EVERY outcome: a client decides whether it can seek or resume
         // from its first response.
         .header(header::ACCEPT_RANGES, "bytes");
+    for (name, value) in safety_headers(&content_type) {
+        base = base.header(name, value);
+    }
     if let Some(tag) = &etag {
         base = base.header(header::ETAG, tag.as_str());
     }
@@ -131,6 +137,42 @@ pub(crate) async fn serve_blob(
     Ok(response.expect("valid response with valid headers"))
 }
 
+/// Headers that keep a stored file from running as part of this origin.
+///
+/// Every blob: `X-Content-Type-Options: nosniff`, so a browser never reads an
+/// uploaded file as a type other than the one stored. Every blob that is not
+/// a passive type ([`is_passive_type`]) also gets
+/// `Content-Security-Policy: sandbox`, so an uploaded HTML, SVG or XML file
+/// opened in a tab runs with no script, no forms and an opaque origin. The
+/// decision is the content type, never the disposition: an inline SVG is as
+/// active as an attached one.
+pub(crate) fn safety_headers(mime_type: &str) -> Vec<(header::HeaderName, &'static str)> {
+    let mut headers = vec![(header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
+    if !is_passive_type(mime_type) {
+        headers.push((header::CONTENT_SECURITY_POLICY, "sandbox"));
+    }
+    headers
+}
+
+/// A type a browser renders without running anything of the file's own:
+/// raster images, audio, video and PDF. The value is read with the one strict
+/// parser ([`raisin_core::normalize_content_type`]): a list, stray whitespace
+/// or quotes make it no type, and no type is never passive. SVG is an image
+/// that can carry script, so it is not passive either.
+pub(crate) fn is_passive_type(mime_type: &str) -> bool {
+    let Some(normalized) = raisin_core::normalize_content_type(mime_type) else {
+        return false;
+    };
+    let essence = normalized.split(';').next().unwrap_or("");
+    let Some((kind, sub)) = essence.split_once('/') else {
+        return false;
+    };
+    if sub.contains("svg") || sub.contains("xml") {
+        return false;
+    }
+    matches!(kind, "image" | "audio" | "video") || essence == "application/pdf"
+}
+
 /// `private, max-age=<seconds left on the signature>, no-transform`.
 pub(crate) fn signed_cache_control(expires: u64) -> String {
     let now = std::time::SystemTime::now()
@@ -169,6 +211,93 @@ mod tests {
         ));
         // No validator known: an If-Range cannot be honoured.
         assert!(!if_range_matches(Some(&tag), None));
+    }
+
+    #[test]
+    fn every_blob_is_nosniff_and_only_passive_types_skip_the_sandbox() {
+        let names = |t: &str| -> Vec<(String, &'static str)> {
+            safety_headers(t)
+                .into_iter()
+                .map(|(n, v)| (n.as_str().to_string(), v))
+                .collect()
+        };
+        let nosniff = ("x-content-type-options".to_string(), "nosniff");
+        let sandbox = ("content-security-policy".to_string(), "sandbox");
+
+        for passive in [
+            "image/png",
+            "image/jpeg",
+            "IMAGE/WEBP",
+            "audio/mpeg",
+            "video/mp4; codecs=\"avc1\"",
+            "application/pdf",
+            "Image/PNG",
+            "image/png ; q=1",
+            "application/PDF",
+        ] {
+            assert_eq!(names(passive), vec![nosniff.clone()], "{passive}");
+        }
+        for active in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "image/svg+xml",
+            "IMAGE/SVG+XML",
+            "application/xhtml+xml",
+            "application/xml",
+            "text/xml",
+            "application/javascript",
+            "text/plain",
+            "application/octet-stream",
+            "application/zip",
+            "image/",
+            "",
+            "garbage",
+            // Lists, whitespace and quotes are no type at all.
+            "image/png, text/html",
+            "image/png,text/html",
+            " image/png",
+            "image /png",
+            "image/p ng",
+            "\"image/png\"",
+            "image/png\r\nX-Evil: 1",
+            "image/png; a=\"b",
+        ] {
+            assert_eq!(
+                names(active),
+                vec![nosniff.clone(), sandbox.clone()],
+                "{active}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_headers_reach_the_response_builder() {
+        let mut b = Response::builder();
+        for (name, value) in safety_headers("image/svg+xml") {
+            b = b.header(name, value);
+        }
+        let res = b.body(Body::empty()).unwrap();
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(res.headers()["content-security-policy"], "sandbox");
+    }
+
+    #[test]
+    fn the_served_type_is_the_type_the_sandbox_was_decided_on() {
+        use raisin_core::content_type_or_octet_stream as served;
+        assert_eq!(served(Some("Image/PNG")), "image/png");
+        assert_eq!(
+            served(Some("image/png, text/html")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            served(Some("text/html; charset=UTF-8")),
+            "text/html; charset=utf-8"
+        );
+        // What is served never reads as passive when the raw value did not.
+        for raw in ["image/png, text/html", " image/png", "\"image/png\""] {
+            assert!(!is_passive_type(raw));
+            assert!(!is_passive_type(&served(Some(raw))));
+        }
     }
 
     #[test]
