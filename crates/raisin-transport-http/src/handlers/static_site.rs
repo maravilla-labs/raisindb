@@ -171,11 +171,11 @@ async fn resolve_and_serve(
 
     // A folder (or a trailing-slash request) serves its index document.
     if node.is_a(FOLDER_TYPE) || (trailing && !node.is_a(ASSET_TYPE)) {
-        return serve_folder_index(state, &svc, &node, &config, req_headers).await;
+        return serve_folder_index(state, tenant_id, &svc, &node, &config, req_headers).await;
     }
 
     if node.is_a(ASSET_TYPE) {
-        return serve_asset(state, &node, false, &config, req_headers).await;
+        return serve_asset(state, tenant_id, &node, false, &config, req_headers).await;
     }
 
     Err(StatusCode::NOT_FOUND)
@@ -184,6 +184,7 @@ async fn resolve_and_serve(
 /// Look up and serve a folder's index document.
 async fn serve_folder_index(
     state: &AppState,
+    tenant_id: &str,
     svc: &raisin_core::NodeService<crate::state::Store>,
     folder: &Node,
     config: &ServingConfig,
@@ -207,12 +208,13 @@ async fn serve_folder_index(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    serve_asset(state, &index_node, true, config, req_headers).await
+    serve_asset(state, tenant_id, &index_node, true, config, req_headers).await
 }
 
 /// Stream a `raisin:Asset`'s bytes with the resolved static-serving headers.
 async fn serve_asset(
     state: &AppState,
+    tenant_id: &str,
     node: &Node,
     is_index: bool,
     config: &ServingConfig,
@@ -232,6 +234,23 @@ async fn serve_asset(
             _ => None,
         })
         .ok_or(StatusCode::NOT_FOUND)?;
+
+    // The key is node content: a node may name ANY key, including another
+    // tenant's blob. Same rule as the asset route (`repo::assets`): only this
+    // tenant's keys, and a generated artifact only with this tenant's prefix.
+    let policy = if raisin_core::content_sha256_of(resource).is_some() {
+        raisin_core::BlobKeyPolicy::Strict
+    } else {
+        raisin_core::BlobKeyPolicy::AllowLegacy
+    };
+    if !raisin_core::blob_key_belongs_to(tenant_id, &storage_key, policy) {
+        tracing::warn!(
+            tenant = %tenant_id,
+            node = %node.path,
+            "static serve refused a file whose storage key is outside this tenant"
+        );
+        return Err(StatusCode::NOT_FOUND);
+    }
 
     // `application/octet-stream` is upload-pipeline shorthand for "unknown" —
     // serving it verbatim makes browsers DOWNLOAD an html/css/js file instead
