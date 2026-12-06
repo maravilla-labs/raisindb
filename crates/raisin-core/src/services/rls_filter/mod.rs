@@ -5,7 +5,14 @@
 //! condition evaluation.
 
 pub(crate) mod context;
+mod fields;
 mod matching;
+
+pub use fields::{
+    changed_property_keys, forbidden_create_fields, forbidden_create_fields_async,
+    forbidden_update_fields, forbidden_update_fields_async, property_path_write_keys,
+    set_property_keys, SERVER_STAMPED_KEYS,
+};
 
 use raisin_models::auth::AuthContext;
 use raisin_models::nodes::Node;

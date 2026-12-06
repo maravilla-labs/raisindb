@@ -75,6 +75,38 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
                 existing.id, existing.path
             )));
         }
+        // The grants' field lists govern writes too (rls_filter::fields): every top-level
+        // key this path may change, as any storage backend interprets it (the literal path
+        // and its first walked field), must be covered by a grant that admits the update.
+        if let Some(auth) = &self.auth_context {
+            let keys = crate::services::rls_filter::property_path_write_keys(property_path);
+            let refused = if auth.uses_graph_rls() {
+                let rev = self.rls_revision();
+                let resolver = self.rls_resolver(&rev);
+                crate::services::rls_filter::forbidden_update_fields_async(
+                    &existing,
+                    &keys,
+                    auth,
+                    &self.permission_scope(),
+                    resolver.as_deref(),
+                )
+                .await
+            } else {
+                crate::services::rls_filter::forbidden_update_fields(
+                    &existing,
+                    &keys,
+                    auth,
+                    &self.permission_scope(),
+                )
+            };
+            if !refused.is_empty() {
+                return Err(raisin_error::Error::PermissionDenied(format!(
+                    "Permission denied: cannot update field '{}' of node at path '{}'",
+                    refused.join(", "),
+                    existing.path
+                )));
+            }
+        }
 
         self.storage
             .nodes()

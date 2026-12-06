@@ -66,6 +66,31 @@ pub async fn check_create_permission(
                     node.node_type, node.path
                 )));
             }
+            let keys = rls_filter::set_property_keys(&node.properties);
+            let refused = if auth.uses_graph_rls() {
+                let revision = raisin_hlc::HLC::now();
+                let resolver = tx
+                    .storage
+                    .graph_resolver(BranchScope::new(tid, rid, br), &revision);
+                rls_filter::forbidden_create_fields_async(
+                    &node.path,
+                    &node.node_type,
+                    &keys,
+                    &auth,
+                    &scope,
+                    resolver.as_deref(),
+                )
+                .await
+            } else {
+                rls_filter::forbidden_create_fields(
+                    &node.path,
+                    &node.node_type,
+                    &keys,
+                    &auth,
+                    &scope,
+                )
+            };
+            refuse_fields("create", &node.path, &refused)?;
             Ok(())
         }
         None => {
@@ -147,6 +172,27 @@ pub async fn check_put_permission(
                         node.node_type, node.path
                     )));
                 }
+                let keys = rls_filter::set_property_keys(&node.properties);
+                let refused = if use_graph {
+                    rls_filter::forbidden_create_fields_async(
+                        &node.path,
+                        &node.node_type,
+                        &keys,
+                        &auth,
+                        &scope,
+                        resolver.as_deref(),
+                    )
+                    .await
+                } else {
+                    rls_filter::forbidden_create_fields(
+                        &node.path,
+                        &node.node_type,
+                        &keys,
+                        &auth,
+                        &scope,
+                    )
+                };
+                refuse_fields("create", &node.path, &refused)?;
             } else if let Some(existing) = existing_node {
                 // UPDATE operation
                 let allowed = if use_graph {
@@ -167,6 +213,23 @@ pub async fn check_put_permission(
                         existing.path
                     )));
                 }
+                // The grants' `fields` / `except_fields` govern what an update may CHANGE,
+                // not only what a read shows (rls_filter::fields).
+                let keys =
+                    rls_filter::changed_property_keys(&existing.properties, &node.properties);
+                let refused = if use_graph {
+                    rls_filter::forbidden_update_fields_async(
+                        existing,
+                        &keys,
+                        &auth,
+                        &scope,
+                        resolver.as_deref(),
+                    )
+                    .await
+                } else {
+                    rls_filter::forbidden_update_fields(existing, &keys, &auth, &scope)
+                };
+                refuse_fields("update", &existing.path, &refused)?;
             }
             Ok(())
         }
@@ -180,4 +243,17 @@ pub async fn check_put_permission(
             ))
         }
     }
+}
+
+/// A write that changes properties no grant covers is refused as a whole, naming them.
+fn refuse_fields(op: &str, path: &str, refused: &[String]) -> Result<()> {
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(raisin_error::Error::PermissionDenied(format!(
+        "Cannot {} field(s) {} of node at path '{}': no grant covers them",
+        op,
+        refused.join(", "),
+        path
+    )))
 }

@@ -86,6 +86,11 @@ pub async fn add_node(tx: &RocksDBTransaction, workspace: &str, node: &Node) -> 
     // Node::ensure_write_timestamps for why every write path must do this).
     normalized_node.ensure_write_timestamps();
 
+    // Client-supplied reserved (`$`) properties never reach storage: step 5a
+    // strips them and stamps the membership sets. Strip them HERE, before the
+    // RLS field check, so that check judges exactly what will be stored.
+    normalized_node.strip_reserved_properties();
+
     // 3a. Check CREATE permission
     rls::check_create_permission(tx, &normalized_node, workspace).await?;
 

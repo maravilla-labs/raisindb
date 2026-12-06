@@ -33,6 +33,46 @@ pub fn eval_index_of(val: &Value, element: &Value) -> Result<Value, EvalError> {
     }
 }
 
+/// Evaluate `containsAny()` method: does the receiver array share at least one
+/// element with the argument array?
+///
+/// `node.crew_tags.containsAny(auth.groups)` is the set intersection a row-level
+/// condition needs when BOTH sides are lists (a record tagged with several
+/// people, a caller holding several group tags); `contains` takes one element.
+/// An empty list on either side shares nothing (`false`). A null ARGUMENT is an
+/// empty list (`false`, so a caller without groups is simply not matched); a
+/// null receiver is handled null-safe by the dispatcher (null, which a condition
+/// reads as not satisfied). Anything that is not an array is a type error, so a
+/// condition written against the wrong property fails closed instead of
+/// guessing.
+pub fn eval_contains_any(val: &Value, other: &Value) -> Result<Value, EvalError> {
+    let arr = match val {
+        Value::Array(arr) => arr,
+        _ => {
+            return Err(EvalError::type_error(
+                "containsAny",
+                "array",
+                val.type_name(),
+            ))
+        }
+    };
+    let others = match other {
+        Value::Array(o) => o,
+        Value::Null => return Ok(Value::Boolean(false)),
+        _ => {
+            return Err(EvalError::type_error(
+                "containsAny",
+                "array",
+                other.type_name(),
+            ))
+        }
+    };
+    Ok(Value::Boolean(
+        arr.iter()
+            .any(|item| others.iter().any(|o| values_equal(item, o))),
+    ))
+}
+
 /// Evaluate `join()` method
 /// Joins array elements into a string with an optional separator
 pub fn eval_join(val: &Value, separator: Option<&Value>) -> Result<Value, EvalError> {

@@ -1,0 +1,283 @@
+//! Field-level limits on WRITES.
+//!
+//! A grant's `fields` / `except_fields` used to apply to reads only: a role
+//! that could update a node could change every property of it, whatever its
+//! grant listed. These functions apply the same lists to the properties a write
+//! CHANGES:
+//!
+//! * an UPDATE may change a property only when a grant that admits the update
+//!   (operation, scope, path, node type, condition true on the STORED node)
+//!   covers it. Grants are additive here as everywhere: the properties covered
+//!   by two grants are the union of both, and one grant without `fields` /
+//!   `except_fields` covers every property (no change for such grants);
+//! * a CREATE may set a property only when a grant that admits the create
+//!   (same rule, condition evaluated on the candidate node of
+//!   [`super::can_create_at_path`]) covers it.
+//!
+//! Only CHANGED properties are judged: a client that echoes back a property
+//! it may not write, unchanged, is not refused. Reserved `$` keys are judged
+//! like any other key, except the ones the engine itself stamps on every write
+//! AFTER this check ([`SERVER_STAMPED_KEYS`]: the membership sets). The write
+//! paths strip client-supplied reserved keys before the check (they never reach
+//! storage), so a `$` key that appears here is a stored one being removed. The
+//! system context, a system administrator and the visitor zone decide as for
+//! the operation itself.
+//!
+//! These answer WHICH keys are refused; the caller has already decided that the
+//! operation itself is allowed (`can_perform` / `can_create_at_path`).
+
+use std::collections::{BTreeSet, HashMap};
+
+use raisin_models::auth::AuthContext;
+use raisin_models::nodes::properties::PropertyValue;
+use raisin_models::nodes::{Node, RESERVED_MIXINS_KEY, RESERVED_SUPERTYPES_KEY};
+use raisin_models::permissions::{Operation, Permission, PermissionScope};
+use raisin_rel::eval::RelationResolver;
+
+use super::context::{evaluate_rel_condition, evaluate_rel_condition_async};
+use super::matching::matching_permissions;
+use super::{candidate_node, visitor_zone};
+
+/// The reserved keys the engine stamps on every write after the field check
+/// (`set_effective_types`): never the caller's, never judged.
+pub const SERVER_STAMPED_KEYS: [&str; 2] = [RESERVED_MIXINS_KEY, RESERVED_SUPERTYPES_KEY];
+
+fn server_stamped(key: &str) -> bool {
+    SERVER_STAMPED_KEYS.contains(&key)
+}
+
+/// The property keys a write changes: added, removed, or holding a different
+/// value. Sorted; only the [`SERVER_STAMPED_KEYS`] are left out.
+pub fn changed_property_keys(
+    before: &HashMap<String, PropertyValue>,
+    after: &HashMap<String, PropertyValue>,
+) -> Vec<String> {
+    let mut keys: BTreeSet<&String> = BTreeSet::new();
+    for (k, v) in after {
+        if before.get(k) != Some(v) {
+            keys.insert(k);
+        }
+    }
+    for k in before.keys() {
+        if !after.contains_key(k) {
+            keys.insert(k);
+        }
+    }
+    keys.into_iter()
+        .filter(|k| !server_stamped(k))
+        .cloned()
+        .collect()
+}
+
+/// The top-level property keys a write of `property_path` may change
+/// (`NodeService::update_property_by_path`), under EVERY interpretation a
+/// storage backend gives the path: RocksDB stores the path literally as one
+/// key (`"status.x"` is a key of its own), the in-memory store walks it
+/// (split on `.`, empty segments skipped, `[n]` an index), so its first field
+/// is the key it changes. Both are returned (sorted, unique) and both must be
+/// covered. Reserved `$` keys are NOT left out: here the caller names the key,
+/// nothing server-stamps it. An empty path is returned as the empty key, which
+/// no field list covers.
+pub fn property_path_write_keys(property_path: &str) -> Vec<String> {
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    keys.insert(property_path.to_string());
+    let walked = property_path
+        .split('.')
+        .map(|seg| seg.split('[').next().unwrap_or_default())
+        .find(|f| !f.is_empty());
+    if let Some(f) = walked {
+        keys.insert(f.to_string());
+    }
+    keys.into_iter().collect()
+}
+
+/// Every key a new node sets, sorted; only the [`SERVER_STAMPED_KEYS`] are left out.
+pub fn set_property_keys(properties: &HashMap<String, PropertyValue>) -> Vec<String> {
+    let mut keys: Vec<String> = properties
+        .keys()
+        .filter(|k| !server_stamped(k))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The unrestricted verdict, or `None` when the grants must be read.
+fn shortcut(
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    path: &str,
+    op: Operation,
+) -> Option<bool> {
+    if auth.is_system {
+        return Some(true);
+    }
+    if let Some(allowed) = visitor_zone(auth, scope, path, op) {
+        return Some(allowed);
+    }
+    match auth.permissions() {
+        None => Some(false),
+        Some(p) if p.is_system_admin => Some(true),
+        Some(_) => None,
+    }
+}
+
+/// The keys of `keys` that none of `grants` covers. A grant without a field
+/// list covers all of them.
+fn uncovered(keys: &[String], grants: &[&Permission]) -> Vec<String> {
+    if grants.iter().any(|g| !g.restricts_fields()) {
+        return Vec::new();
+    }
+    keys.iter()
+        .filter(|k| !grants.iter().any(|g| g.allows_field(k)))
+        .cloned()
+        .collect()
+}
+
+/// Which of the changed `keys` the caller may NOT change on the stored node
+/// `existing` (an update). Empty: the write may go ahead.
+pub fn forbidden_update_fields(
+    existing: &Node,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+) -> Vec<String> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    match shortcut(auth, scope, &existing.path, Operation::Update) {
+        Some(true) => return Vec::new(),
+        Some(false) => return keys.to_vec(),
+        None => {}
+    }
+    let Some(perms) = auth.permissions() else {
+        return keys.to_vec();
+    };
+    let grants: Vec<&Permission> =
+        matching_permissions(existing, &perms.permissions, scope, Operation::Update)
+            .into_iter()
+            .filter(|p| match &p.condition {
+                Some(c) => evaluate_rel_condition(c, existing, auth),
+                None => true,
+            })
+            .collect();
+    uncovered(keys, &grants)
+}
+
+/// Async counterpart to [`forbidden_update_fields`] (graph `RELATES`
+/// conditions through `resolver`; without one they fail closed).
+pub async fn forbidden_update_fields_async(
+    existing: &Node,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    resolver: Option<&dyn RelationResolver>,
+) -> Vec<String> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    match shortcut(auth, scope, &existing.path, Operation::Update) {
+        Some(true) => return Vec::new(),
+        Some(false) => return keys.to_vec(),
+        None => {}
+    }
+    let Some(perms) = auth.permissions() else {
+        return keys.to_vec();
+    };
+    let mut grants: Vec<&Permission> = Vec::new();
+    for p in matching_permissions(existing, &perms.permissions, scope, Operation::Update) {
+        let ok = match &p.condition {
+            Some(c) => evaluate_rel_condition_async(c, existing, auth, resolver).await,
+            None => true,
+        };
+        if ok {
+            grants.push(p);
+        }
+    }
+    uncovered(keys, &grants)
+}
+
+/// The create grants that admit a node of `node_type` at `path`, conditions
+/// evaluated on the candidate node (the rule of `can_create_at_path`).
+fn create_grants<'a>(
+    path: &str,
+    node_type: &str,
+    perms: &'a [Permission],
+    scope: &PermissionScope,
+) -> Vec<&'a Permission> {
+    perms
+        .iter()
+        .filter(|p| {
+            p.applies_to_scope(scope)
+                && p.matches_path(path)
+                && p.operations.contains(&Operation::Create)
+                && p.node_types
+                    .as_ref()
+                    .is_none_or(|t| t.iter().any(|t| t == node_type))
+        })
+        .collect()
+}
+
+/// Which of `keys` a new node of `node_type` at `path` may NOT set (a create).
+pub fn forbidden_create_fields(
+    path: &str,
+    node_type: &str,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+) -> Vec<String> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    match shortcut(auth, scope, path, Operation::Create) {
+        Some(true) => return Vec::new(),
+        Some(false) => return keys.to_vec(),
+        None => {}
+    }
+    let Some(perms) = auth.permissions() else {
+        return keys.to_vec();
+    };
+    let candidate = candidate_node(path, node_type);
+    let grants: Vec<&Permission> = create_grants(path, node_type, &perms.permissions, scope)
+        .into_iter()
+        .filter(|p| match &p.condition {
+            Some(c) => evaluate_rel_condition(c, &candidate, auth),
+            None => true,
+        })
+        .collect();
+    uncovered(keys, &grants)
+}
+
+/// Async counterpart to [`forbidden_create_fields`].
+pub async fn forbidden_create_fields_async(
+    path: &str,
+    node_type: &str,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    resolver: Option<&dyn RelationResolver>,
+) -> Vec<String> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    match shortcut(auth, scope, path, Operation::Create) {
+        Some(true) => return Vec::new(),
+        Some(false) => return keys.to_vec(),
+        None => {}
+    }
+    let Some(perms) = auth.permissions() else {
+        return keys.to_vec();
+    };
+    let candidate = candidate_node(path, node_type);
+    let mut grants: Vec<&Permission> = Vec::new();
+    for p in create_grants(path, node_type, &perms.permissions, scope) {
+        let ok = match &p.condition {
+            Some(c) => evaluate_rel_condition_async(c, &candidate, auth, resolver).await,
+            None => true,
+        };
+        if ok {
+            grants.push(p);
+        }
+    }
+    uncovered(keys, &grants)
+}

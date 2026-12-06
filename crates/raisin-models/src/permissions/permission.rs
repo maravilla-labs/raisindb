@@ -210,6 +210,24 @@ impl Permission {
         self
     }
 
+    /// Does this grant limit which properties it covers (`fields` or `except_fields`)?
+    pub fn restricts_fields(&self) -> bool {
+        self.fields.is_some() || self.except_fields.is_some()
+    }
+
+    /// Does this grant cover the property `key`? The same rule the read filter applies:
+    /// a whitelist (`fields`) wins over a blacklist (`except_fields`); a grant with
+    /// neither covers every property.
+    pub fn allows_field(&self, key: &str) -> bool {
+        if let Some(allowed) = &self.fields {
+            return allowed.iter().any(|f| f == key);
+        }
+        if let Some(denied) = &self.except_fields {
+            return !denied.iter().any(|f| f == key);
+        }
+        true
+    }
+
     /// Set a REL expression condition
     /// Example: "node.created_by == auth.user_id"
     pub fn with_condition(mut self, condition: impl Into<String>) -> Self {

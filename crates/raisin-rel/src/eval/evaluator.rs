@@ -6,10 +6,10 @@
 use super::comparison::{compare_values, values_equal};
 use super::context::EvalContext;
 use super::methods::{
-    eval_ancestor, eval_ancestor_of, eval_child_of, eval_contains, eval_depth, eval_descendant_of,
-    eval_ends_with, eval_first, eval_index_of, eval_is_empty, eval_is_not_empty, eval_join,
-    eval_last, eval_length, eval_parent, eval_starts_with, eval_substring, eval_to_lower_case,
-    eval_to_upper_case, eval_trim,
+    eval_ancestor, eval_ancestor_of, eval_child_of, eval_contains, eval_contains_any, eval_depth,
+    eval_descendant_of, eval_ends_with, eval_first, eval_index_of, eval_is_empty,
+    eval_is_not_empty, eval_join, eval_last, eval_length, eval_parent, eval_starts_with,
+    eval_substring, eval_to_lower_case, eval_to_upper_case, eval_trim,
 };
 use crate::ast::{BinOp, Expr, Literal, UnOp};
 use crate::error::EvalError;
@@ -292,6 +292,10 @@ pub fn eval_method_on_values(
             eval_index_of(obj_val, &arg_vals[0])
         }
         "join" => eval_join(obj_val, arg_vals.first()),
+        "containsAny" => {
+            check_arg_count(method, arg_vals.len(), 1)?;
+            eval_contains_any(obj_val, &arg_vals[0])
+        }
 
         // === Path methods ===
         "parent" => eval_parent(obj_val, arg_vals.first()),

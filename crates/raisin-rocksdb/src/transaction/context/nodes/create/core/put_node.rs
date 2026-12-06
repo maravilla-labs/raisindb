@@ -150,6 +150,11 @@ pub async fn put_node(tx: &RocksDBTransaction, workspace: &str, node: &Node) -> 
         normalized_node.ensure_write_timestamps();
     }
 
+    // Client-supplied reserved (`$`) properties never reach storage: step 5a
+    // strips them and stamps the membership sets. Strip them HERE, before the
+    // RLS field check, so that check judges exactly what will be stored.
+    normalized_node.strip_reserved_properties();
+
     // 4a. Check RLS permission
     rls::check_put_permission(tx, &normalized_node, existing_node.as_ref(), workspace).await?;
 

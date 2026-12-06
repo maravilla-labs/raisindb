@@ -547,3 +547,72 @@ fn test_boolean_existence_check() {
         Value::Boolean(false)
     );
 }
+
+fn sets_ctx() -> EvalContext {
+    let json = serde_json::json!({
+        "node": { "crew": ["/employees/a", "/employees/b"], "none": [], "title": "x" },
+        "auth": { "groups": ["ba_technicians", "/employees/b"], "nogroups": [], "other": ["/employees/z"] }
+    });
+    EvalContext::from_json(json).unwrap()
+}
+
+#[test]
+fn contains_any_shares_an_element() {
+    let ctx = sets_ctx();
+    assert_eq!(
+        eval("node.crew.containsAny(auth.groups)", &ctx).unwrap(),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        eval("node.crew.containsAny(auth.other)", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+    assert_eq!(
+        eval("node.crew.containsAny(['/employees/a'])", &ctx).unwrap(),
+        Value::Boolean(true)
+    );
+}
+
+#[test]
+fn contains_any_empty_arrays_share_nothing() {
+    let ctx = sets_ctx();
+    assert_eq!(
+        eval("node.none.containsAny(auth.groups)", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+    assert_eq!(
+        eval("node.crew.containsAny(auth.nogroups)", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+    assert_eq!(
+        eval("node.none.containsAny([])", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+}
+
+#[test]
+fn contains_any_null_sides() {
+    let ctx = sets_ctx();
+    // a missing receiver is null-safe: null, which a condition reads as not satisfied
+    assert_eq!(
+        eval("node.missing.containsAny(auth.groups)", &ctx).unwrap(),
+        Value::Null
+    );
+    // a missing argument is an empty list
+    assert_eq!(
+        eval("node.crew.containsAny(auth.missing)", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+    assert_eq!(
+        eval("node.crew.containsAny(null)", &ctx).unwrap(),
+        Value::Boolean(false)
+    );
+}
+
+#[test]
+fn contains_any_refuses_non_arrays() {
+    let ctx = sets_ctx();
+    assert!(eval("node.title.containsAny(auth.groups)", &ctx).is_err());
+    assert!(eval("node.crew.containsAny('/employees/a')", &ctx).is_err());
+    assert!(eval("node.crew.containsAny()", &ctx).is_err());
+}

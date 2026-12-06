@@ -608,3 +608,328 @@ mod visitor_sessions {
         );
     }
 }
+
+// ── field limits on writes (rls_filter::fields) ─────────────────────────────
+
+use raisin_models::nodes::properties::PropertyValue;
+
+fn props(pairs: &[(&str, &str)]) -> HashMap<String, PropertyValue> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), PropertyValue::String(v.to_string())))
+        .collect()
+}
+
+fn work_order(crew: &[&str]) -> Node {
+    let mut n = make_node("/content/wo-1", "ba:WorkOrder");
+    n.properties = props(&[("status", "dispatched"), ("price", "100"), ("notes", "")]);
+    n.properties.insert(
+        "crew_tags".to_string(),
+        PropertyValue::Array(
+            crew.iter()
+                .map(|c| PropertyValue::String(c.to_string()))
+                .collect(),
+        ),
+    );
+    n
+}
+
+fn technician(groups: &[&str], permissions: Vec<Permission>) -> AuthContext {
+    let mut auth = make_auth("tech", permissions);
+    auth.groups = groups.iter().map(|g| g.to_string()).collect();
+    auth
+}
+
+fn field_update(fields: &[&str]) -> Permission {
+    Permission::new("content/**", vec![Operation::Read, Operation::Update])
+        .with_node_types(vec!["ba:WorkOrder".to_string()])
+        .with_fields(fields.iter().map(|f| f.to_string()).collect())
+        .with_condition("node.crew_tags.containsAny(auth.groups)")
+}
+
+#[test]
+fn changed_keys_are_added_removed_and_changed_never_reserved() {
+    let before = props(&[("a", "1"), ("b", "2"), ("c", "3"), ("$supertypes", "x")]);
+    let after = props(&[
+        ("a", "1"),
+        ("b", "changed"),
+        ("d", "new"),
+        ("$supertypes", "y"),
+    ]);
+    assert_eq!(changed_property_keys(&before, &after), vec!["b", "c", "d"]);
+    assert!(changed_property_keys(&before, &before).is_empty());
+}
+
+#[test]
+fn update_may_change_the_listed_fields() {
+    let auth = technician(&["/employees/a"], vec![field_update(&["status", "notes"])]);
+    let node = work_order(&["/employees/a"]);
+    let keys = vec!["notes".to_string(), "status".to_string()];
+    assert!(forbidden_update_fields(&node, &keys, &auth, &make_scope()).is_empty());
+}
+
+#[test]
+fn update_refuses_a_key_no_grant_covers() {
+    let auth = technician(&["/employees/a"], vec![field_update(&["status", "notes"])]);
+    let node = work_order(&["/employees/a"]);
+    let keys = vec!["price".to_string(), "status".to_string()];
+    assert_eq!(
+        forbidden_update_fields(&node, &keys, &auth, &make_scope()),
+        vec!["price"]
+    );
+}
+
+#[test]
+fn update_grant_whose_condition_fails_covers_nothing() {
+    // not on the crew: the grant does not apply, every changed key is refused
+    let auth = technician(&["/employees/z"], vec![field_update(&["status"])]);
+    let node = work_order(&["/employees/a"]);
+    let keys = vec!["status".to_string()];
+    assert_eq!(
+        forbidden_update_fields(&node, &keys, &auth, &make_scope()),
+        vec!["status"]
+    );
+    assert!(!can_perform(&node, Operation::Update, &auth, &make_scope()));
+}
+
+#[test]
+fn two_grants_combine_their_fields() {
+    let notes_only = Permission::new("content/**", vec![Operation::Update])
+        .with_fields(vec!["notes".to_string()]);
+    let all_but_price = Permission::new("content/**", vec![Operation::Update])
+        .with_except_fields(vec!["price".to_string()]);
+    let node = work_order(&["/employees/a"]);
+    let keys = vec![
+        "notes".to_string(),
+        "status".to_string(),
+        "price".to_string(),
+    ];
+    let auth = technician(&[], vec![notes_only.clone(), all_but_price]);
+    assert_eq!(
+        forbidden_update_fields(&node, &keys, &auth, &make_scope()),
+        vec!["price"]
+    );
+    let auth = technician(&[], vec![notes_only]);
+    assert_eq!(
+        forbidden_update_fields(&node, &keys, &auth, &make_scope()),
+        vec!["status", "price"]
+    );
+}
+
+#[test]
+fn a_grant_without_field_lists_covers_every_field() {
+    let open = Permission::new("content/**", vec![Operation::Update]);
+    let narrow = Permission::new("content/**", vec![Operation::Update])
+        .with_fields(vec!["notes".to_string()]);
+    let auth = technician(&[], vec![narrow, open]);
+    let node = work_order(&[]);
+    let keys = vec!["price".to_string(), "anything".to_string()];
+    assert!(forbidden_update_fields(&node, &keys, &auth, &make_scope()).is_empty());
+}
+
+#[test]
+fn read_only_field_grants_do_not_cover_writes() {
+    // a read grant's field list says nothing about writes; the update grant decides
+    let read =
+        Permission::new("content/**", vec![Operation::Read]).with_fields(vec!["price".to_string()]);
+    let update = Permission::new("content/**", vec![Operation::Update])
+        .with_fields(vec!["notes".to_string()]);
+    let auth = technician(&[], vec![read, update]);
+    let node = work_order(&[]);
+    assert_eq!(
+        forbidden_update_fields(&node, &["price".to_string()], &auth, &make_scope()),
+        vec!["price"]
+    );
+}
+
+#[test]
+fn system_and_system_admin_are_unaffected() {
+    let node = work_order(&[]);
+    let keys = vec!["price".to_string()];
+    assert!(
+        forbidden_update_fields(&node, &keys, &AuthContext::system(), &make_scope()).is_empty()
+    );
+    let admin = AuthContext::for_user("admin").with_permissions(ResolvedPermissions {
+        user_id: "admin".to_string(),
+        email: None,
+        direct_roles: vec![],
+        group_roles: vec![],
+        effective_roles: vec![],
+        groups: vec![],
+        permissions: vec![],
+        is_system_admin: true,
+        home: None,
+        resolved_at: None,
+    });
+    assert!(forbidden_update_fields(&node, &keys, &admin, &make_scope()).is_empty());
+    assert!(forbidden_create_fields(
+        "/content/x",
+        "T",
+        &keys,
+        &AuthContext::system(),
+        &make_scope()
+    )
+    .is_empty());
+}
+
+#[test]
+fn create_may_set_only_the_covered_fields() {
+    let create = Permission::new("content/**", vec![Operation::Create])
+        .with_node_types(vec!["T".to_string()])
+        .with_except_fields(vec!["price".to_string()]);
+    let auth = technician(&[], vec![create]);
+    let keys = vec!["notes".to_string(), "price".to_string()];
+    assert_eq!(
+        forbidden_create_fields("/content/x", "T", &keys, &auth, &make_scope()),
+        vec!["price"]
+    );
+    // an open create grant beside it covers everything
+    let open = Permission::new("content/**", vec![Operation::Create]);
+    let narrow = Permission::new("content/**", vec![Operation::Create])
+        .with_fields(vec!["notes".to_string()]);
+    let auth = technician(&[], vec![narrow, open]);
+    assert!(forbidden_create_fields("/content/x", "T", &keys, &auth, &make_scope()).is_empty());
+}
+
+#[test]
+fn contains_any_condition_scopes_reads_by_crew() {
+    let read = Permission::new("content/**", vec![Operation::Read])
+        .with_condition("node.crew_tags.containsAny(auth.groups)");
+    let mine = technician(&["ba_technicians", "/employees/a"], vec![read.clone()]);
+    let other = technician(&["ba_technicians", "/employees/z"], vec![read.clone()]);
+    let nobody = technician(&[], vec![read]);
+    let node = work_order(&["/employees/a", "/employees/b"]);
+    assert!(filter_node(node.clone(), &mine, &make_scope()).is_some());
+    assert!(filter_node(node.clone(), &other, &make_scope()).is_none());
+    assert!(filter_node(node.clone(), &nobody, &make_scope()).is_none());
+    // a node without crew_tags is nobody's
+    let mut untagged = node;
+    untagged.properties.remove("crew_tags");
+    assert!(filter_node(untagged, &mine, &make_scope()).is_none());
+}
+
+#[test]
+fn a_property_path_names_the_literal_key_and_the_walked_field() {
+    let k = |p: &str| property_path_write_keys(p);
+    assert_eq!(k("status"), vec!["status"]);
+    assert_eq!(k("status.x"), vec!["status", "status.x"]);
+    assert_eq!(k("status/../price"), vec!["status/", "status/../price"]);
+    assert_eq!(k(".price"), vec![".price", "price"]);
+    assert_eq!(k("..price.x"), vec!["..price.x", "price"]);
+    assert_eq!(k("items[0].title"), vec!["items", "items[0].title"]);
+    assert_eq!(k(""), vec![""]);
+    assert_eq!(k("."), vec!["."]);
+    assert_eq!(
+        k("$mixins"),
+        vec!["$mixins"],
+        "a named reserved key is judged"
+    );
+}
+
+#[test]
+fn a_property_path_write_is_judged_under_every_interpretation() {
+    // the technician may update `status` (and `notes`), never `price`
+    let node = work_order(&["/employees/a"]);
+    let auth = technician(&["/employees/a"], vec![field_update(&["status", "notes"])]);
+    let refused = |p: &str| {
+        forbidden_update_fields(&node, &property_path_write_keys(p), &auth, &make_scope())
+    };
+    // allowed: the plain key
+    assert!(refused("status").is_empty());
+    assert!(refused("notes").is_empty());
+    // forbidden top-level key, however it is spelled
+    for p in [
+        "price",
+        ".price",
+        "..price",
+        "price.x",
+        "price/x",
+        "/price",
+        "price[0]",
+        "status/../price",
+        "status.x/../../price",
+        "",
+        ".",
+        "/",
+        "$mixins",
+    ] {
+        assert!(!refused(p).is_empty(), "{p:?} must be refused");
+    }
+    // an allowed top-level key with a path behind it is a key of its own to a backend
+    // that stores the path literally: refused under field lists
+    for p in [
+        "status.x",
+        "status/x",
+        "status..x",
+        ".status",
+        "status/../status",
+    ] {
+        assert!(!refused(p).is_empty(), "{p:?} must be refused");
+    }
+    // a grant without field lists covers every spelling
+    let open = technician(
+        &["/employees/a"],
+        vec![Permission::new(
+            "content/**",
+            vec![Operation::Read, Operation::Update],
+        )],
+    );
+    for p in ["status.x", "price", ".price", ""] {
+        assert!(
+            forbidden_update_fields(&node, &property_path_write_keys(p), &open, &make_scope())
+                .is_empty(),
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn reserved_keys_are_judged_except_the_server_stamped_ones() {
+    let before = props(&[
+        ("a", "1"),
+        ("$legacy", "x"),
+        ("$mixins", "m"),
+        ("$supertypes", "s"),
+    ]);
+    // the membership sets are restamped by the engine: never judged
+    let after = props(&[
+        ("a", "1"),
+        ("$legacy", "x"),
+        ("$mixins", "other"),
+        ("$supertypes", "other"),
+    ]);
+    assert!(changed_property_keys(&before, &after).is_empty());
+    // any other `$` key: added, changed, removed
+    let added = props(&[
+        ("a", "1"),
+        ("$legacy", "x"),
+        ("$new", "1"),
+        ("$mixins", "m"),
+        ("$supertypes", "s"),
+    ]);
+    assert_eq!(changed_property_keys(&before, &added), vec!["$new"]);
+    let changed = props(&[
+        ("a", "1"),
+        ("$legacy", "y"),
+        ("$mixins", "m"),
+        ("$supertypes", "s"),
+    ]);
+    assert_eq!(changed_property_keys(&before, &changed), vec!["$legacy"]);
+    let removed = props(&[("a", "1"), ("$mixins", "m"), ("$supertypes", "s")]);
+    assert_eq!(changed_property_keys(&before, &removed), vec!["$legacy"]);
+    assert_eq!(set_property_keys(&added), vec!["$legacy", "$new", "a"]);
+    // and a field-limited grant does not cover them
+    let node = work_order(&["/employees/a"]);
+    let auth = technician(&["/employees/a"], vec![field_update(&["status"])]);
+    assert_eq!(
+        forbidden_update_fields(&node, &["$legacy".to_string()], &auth, &make_scope()),
+        vec!["$legacy"]
+    );
+    assert!(forbidden_update_fields(
+        &node,
+        &["$legacy".to_string()],
+        &AuthContext::system(),
+        &make_scope()
+    )
+    .is_empty());
+}

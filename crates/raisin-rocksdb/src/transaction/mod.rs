@@ -160,6 +160,8 @@ mod types;
 
 #[cfg(test)]
 mod authorship_tests;
+#[cfg(test)]
+mod field_write_tests;
 
 // Re-export the main transaction type
 pub use core::RocksDBTransaction;
