@@ -273,6 +273,7 @@ where
                                     applied_version: None, // Package version is string, not i32
                                     applied_at: Utc::now(),
                                     applied_by: "system".to_string(),
+                                    detail: None,
                                 },
                             )
                             .await
@@ -985,6 +986,7 @@ mod tests {
                     applied_version: None,
                     applied_at: Utc::now(),
                     applied_by: "test".to_string(),
+                    detail: None,
                 },
             )
             .await

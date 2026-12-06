@@ -153,8 +153,18 @@ pub async fn apply_updates(
                 )
                 .await?
             }
-            // Stock roles are resynced on boot and never listed as pending.
-            ResourceType::StockRole => false,
+            // A stock role somebody changed: the administrator chose the
+            // engine's definition.
+            ResourceType::StockRole => raisin_core::system_updates::apply_stock_role(
+                state.storage().clone(),
+                &system_update_repo,
+                &tenant_id,
+                &repo_id,
+                &workspaces,
+                &update.name,
+            )
+            .await
+            .map_err(|e| map_storage_err("Failed to apply stock role", e))?,
         };
         if applied {
             applied_count += 1;

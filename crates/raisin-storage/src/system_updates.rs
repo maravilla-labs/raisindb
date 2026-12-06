@@ -72,6 +72,12 @@ pub struct AppliedDefinition {
     pub applied_at: DateTime<Utc>,
     /// Who applied it ("system" for auto-init, or admin username)
     pub applied_by: String,
+    /// What a resource type needs beyond the hash. A stock role keeps the
+    /// definition it was last reconciled with (`definition`) and whether an
+    /// administrator still has to decide about it (`pending`). Last field and
+    /// defaulted: records written before it existed still decode.
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
 }
 
 /// Type of breaking change detected
@@ -92,6 +98,12 @@ pub enum BreakingChangeType {
     AllowedNodeTypeRemoved,
     /// An allowed root node type was removed from the Workspace
     AllowedRootNodeTypeRemoved,
+    /// Applying a stock role would grant a permission the stored role lacks
+    PermissionAdded,
+    /// Applying a stock role would take away a permission the stored role has
+    PermissionRemoved,
+    /// Applying a stock role would change another of its properties
+    RolePropertyChanged,
 }
 
 impl std::fmt::Display for BreakingChangeType {
@@ -106,6 +118,9 @@ impl std::fmt::Display for BreakingChangeType {
             BreakingChangeType::AllowedRootNodeTypeRemoved => {
                 write!(f, "allowed_root_node_type_removed")
             }
+            BreakingChangeType::PermissionAdded => write!(f, "permission_added"),
+            BreakingChangeType::PermissionRemoved => write!(f, "permission_removed"),
+            BreakingChangeType::RolePropertyChanged => write!(f, "role_property_changed"),
         }
     }
 }

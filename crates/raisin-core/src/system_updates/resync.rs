@@ -142,6 +142,7 @@ pub async fn resync_nodetypes<S: Storage, R: SystemUpdateRepository>(
                                 applied_version: nodetype.version,
                                 applied_at: chrono::Utc::now(),
                                 applied_by: "system".to_string(),
+                                detail: None,
                             },
                         )
                         .await?;

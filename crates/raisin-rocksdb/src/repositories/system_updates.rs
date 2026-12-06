@@ -224,6 +224,7 @@ mod tests {
             applied_version: Some(1),
             applied_at: Utc::now(),
             applied_by: "system".to_string(),
+            detail: None,
         };
 
         // Set applied
@@ -280,6 +281,7 @@ mod tests {
                 applied_version: Some(1),
                 applied_at: now,
                 applied_by: "system".to_string(),
+                detail: None,
             };
             repo.set_applied("tenant1", "repo1", resource_type, name, entry)
                 .await
@@ -292,6 +294,7 @@ mod tests {
             applied_version: Some(1),
             applied_at: now,
             applied_by: "system".to_string(),
+            detail: None,
         };
         repo.set_applied(
             "tenant1",
@@ -319,6 +322,7 @@ mod tests {
             applied_version: Some(1),
             applied_at: Utc::now(),
             applied_by: "system".to_string(),
+            detail: None,
         };
 
         // Set applied
@@ -350,5 +354,46 @@ mod tests {
             .await
             .unwrap();
         assert!(result.is_none());
+    }
+
+    /// A record written before `detail` existed (four fields) still decodes,
+    /// with no detail.
+    #[test]
+    fn a_record_without_detail_still_decodes() {
+        #[derive(serde::Serialize)]
+        struct Before {
+            content_hash: String,
+            applied_version: Option<i32>,
+            applied_at: chrono::DateTime<Utc>,
+            applied_by: String,
+        }
+        let bytes = rmp_serde::to_vec(&Before {
+            content_hash: "h".into(),
+            applied_version: Some(3),
+            applied_at: Utc::now(),
+            applied_by: "system".into(),
+        })
+        .unwrap();
+        let entry: AppliedDefinition = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(entry.content_hash, "h");
+        assert_eq!(entry.applied_version, Some(3));
+        assert!(entry.detail.is_none());
+    }
+
+    #[test]
+    fn a_record_with_detail_round_trips() {
+        let entry = AppliedDefinition {
+            content_hash: "h".into(),
+            applied_version: None,
+            applied_at: Utc::now(),
+            applied_by: "system".into(),
+            detail: Some(serde_json::json!({
+                "definition": {"permissions": [{"path": "a/**", "operations": ["read"]}]},
+                "pending": true
+            })),
+        };
+        let back: AppliedDefinition =
+            rmp_serde::from_slice(&rmp_serde::to_vec(&entry).unwrap()).unwrap();
+        assert_eq!(back.detail, entry.detail);
     }
 }

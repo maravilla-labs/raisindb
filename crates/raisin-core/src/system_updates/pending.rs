@@ -205,6 +205,30 @@ pub async fn check_pending_updates<S: Storage, R: SystemUpdateRepository>(
         }
     }
 
+    // Stock role nodes somebody changed: the administrator decides (applying
+    // replaces their role with the definition, hence "breaking").
+    for (path, new_hash, stored_hash, changes) in super::stock_roles::pending_stock_roles(
+        &storage,
+        system_update_repo,
+        tenant_id,
+        repo_id,
+        &definitions.workspaces(),
+    )
+    .await?
+    {
+        breaking_count += 1;
+        updates.push(PendingUpdate {
+            resource_type: ResourceType::StockRole,
+            name: path,
+            new_hash,
+            old_hash: Some(stored_hash),
+            new_version: None,
+            old_version: None,
+            is_breaking: true,
+            breaking_changes: changes,
+        });
+    }
+
     // Check Builtin Packages
     let builtin_packages = definitions.packages();
     tracing::debug!(count = builtin_packages.len(), "Resolved builtin Packages");

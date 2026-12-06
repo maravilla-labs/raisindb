@@ -101,6 +101,7 @@ pub async fn apply_nodetype<S: Storage, R: SystemUpdateRepository>(
                 applied_version: nodetype.version,
                 applied_at: Utc::now(),
                 applied_by: applied_by.to_string(),
+                detail: None,
             },
         )
         .await?;
@@ -158,6 +159,7 @@ pub async fn apply_workspace<S: Storage, R: SystemUpdateRepository>(
                 applied_version: None, // Workspaces have no version field
                 applied_at: Utc::now(),
                 applied_by: applied_by.to_string(),
+                detail: None,
             },
         )
         .await?;

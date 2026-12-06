@@ -44,6 +44,7 @@ pub fn create_package_install_handler(
                     applied_version: None,
                     applied_at: chrono::Utc::now(),
                     applied_by: "package-installer".to_string(),
+                    detail: None,
                 },
             )
             .await

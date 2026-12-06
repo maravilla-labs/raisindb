@@ -174,6 +174,7 @@ pub(super) async fn apply_package_update(
                 applied_version: None, // Package version is a string, not i32
                 applied_at: Utc::now(),
                 applied_by: "admin".to_string(),
+                detail: None,
             },
         )
         .await

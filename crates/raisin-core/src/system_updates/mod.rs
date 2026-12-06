@@ -32,4 +32,4 @@ pub use resync::{
     resync_nodetypes, resync_repository_definitions, resync_workspaces, AutoApplyPolicy,
     ResyncOutcome,
 };
-pub use stock_roles::resync_stock_roles;
+pub use stock_roles::{apply_stock_role, resync_stock_roles};
