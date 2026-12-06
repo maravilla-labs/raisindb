@@ -191,12 +191,10 @@ impl<S: Storage + TransactionalStorage> PackageProcessHandler<S> {
         self.report_progress(&job.id, 0.1, "Retrieving package")
             .await;
 
-        let resource_key = context
-            .metadata
-            .get("resource_key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::Validation("Missing resource_key in job context".to_string()))?
-            .to_string();
+        let resource_key = crate::jobs::handlers::package_blob_key::package_resource_key(
+            context,
+            "package_process",
+        )?;
 
         let binary_callback = self.binary_callback.as_ref().ok_or_else(|| {
             Error::Validation("Binary retrieval callback not configured".to_string())

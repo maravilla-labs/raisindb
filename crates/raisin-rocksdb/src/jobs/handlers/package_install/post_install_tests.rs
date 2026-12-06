@@ -259,7 +259,10 @@ async fn install(
         workspace_id: "packages".into(),
         revision: raisin_hlc::HLC::now(),
         metadata: HashMap::from([
-            ("resource_key".to_string(), serde_json::json!("k")),
+            (
+                "resource_key".to_string(),
+                serde_json::json!(format!("{TENANT}/2026/01/02/p.rap")),
+            ),
             ("install_mode".to_string(), serde_json::json!(mode)),
         ]),
     };

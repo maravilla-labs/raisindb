@@ -149,6 +149,7 @@ pub(crate) fn is_folder_node(node: &Node, folder_types: &[String]) -> bool {
 /// is the ordinary case for mail, calendars and every metadata-only mirror, and
 /// it must stay indistinguishable from today's behaviour.
 pub(crate) async fn outbound_content(
+    tenant: &str,
     retrieval: Option<&crate::jobs::handlers::package_install::BinaryRetrievalCallback>,
     node: &Node,
     accepts_content: bool,
@@ -159,6 +160,15 @@ pub(crate) async fn outbound_content(
     let Some((storage_key, declared_size, mime, name)) = file_resource(node) else {
         return Ok(None);
     };
+    // The key is node content and could name another tenant's blob, which
+    // this push would then hand to a provider. Refused (and logged) before
+    // anything is read, inline or by a deferred upload.
+    if !raisin_core::readable_blob_key(tenant, &storage_key, "virtual_mount_push") {
+        return Err(AdapterError::Config(format!(
+            "node '{}' names file content outside this tenant; it is not pushed",
+            node.path
+        )));
+    }
     let mime_type = mime.unwrap_or_else(|| "application/octet-stream".to_string());
 
     // Refused, not degraded. Creating the object at the provider from metadata
@@ -242,7 +252,13 @@ pub(crate) async fn call_with_content(
     accepts_content: bool,
     item_id: Option<&str>,
 ) -> std::result::Result<Value, AdapterError> {
-    let content = outbound_content(ctx.binary_retrieval.as_ref(), node, accepts_content).await?;
+    let content = outbound_content(
+        &ctx.scope.tenant,
+        ctx.binary_retrieval.as_ref(),
+        node,
+        accepts_content,
+    )
+    .await?;
     if let Some(content) = content.as_ref() {
         if let Some(obj) = params.as_object_mut() {
             obj.insert("content".to_string(), content.descriptor.clone());
@@ -325,6 +341,9 @@ mod tests {
         })
     }
 
+    const T: &str = "acme";
+    const KEY: &str = "acme/2026/01/02/photo.jpg";
+
     fn node_with_file(size: Option<i64>, key: &str) -> Node {
         let mut node = Node {
             id: "n1".into(),
@@ -359,8 +378,8 @@ mod tests {
     /// content channel existed did: nothing.
     #[tokio::test]
     async fn an_adapter_that_did_not_opt_in_is_never_offered_content() {
-        let node = node_with_file(Some(10), "k");
-        let out = outbound_content(Some(&retrieval_of(vec![1, 2, 3])), &node, false)
+        let node = node_with_file(Some(10), KEY);
+        let out = outbound_content(T, Some(&retrieval_of(vec![1, 2, 3])), &node, false)
             .await
             .unwrap();
         assert!(out.is_none());
@@ -374,7 +393,7 @@ mod tests {
             name: "event".into(),
             ..Default::default()
         };
-        let out = outbound_content(Some(&retrieval_of(vec![])), &node, true)
+        let out = outbound_content(T, Some(&retrieval_of(vec![])), &node, true)
             .await
             .unwrap();
         assert!(out.is_none());
@@ -382,8 +401,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_small_file_travels_inline_as_base64() {
-        let node = node_with_file(Some(3), "k");
-        let out = outbound_content(Some(&retrieval_of(vec![1, 2, 3])), &node, true)
+        let node = node_with_file(Some(3), KEY);
+        let out = outbound_content(T, Some(&retrieval_of(vec![1, 2, 3])), &node, true)
             .await
             .unwrap()
             .expect("content");
@@ -392,14 +411,14 @@ mod tests {
         assert_eq!(out.descriptor["size"], 3);
         assert_eq!(out.descriptor["mime_type"], "image/jpeg");
         assert_eq!(out.descriptor["name"], "photo.jpg");
-        assert_eq!(out.storage_key, "k");
+        assert_eq!(out.storage_key, KEY);
     }
 
     /// Decided from the DECLARED size, so an oversized object is never pulled
     /// into memory just to be rejected.
     #[tokio::test]
     async fn an_oversized_file_is_described_but_not_carried() {
-        let node = node_with_file(Some((INLINE_CONTENT_LIMIT + 1) as i64), "k");
+        let node = node_with_file(Some((INLINE_CONTENT_LIMIT + 1) as i64), KEY);
         // A retrieval that would panic proves the bytes are never read.
         let never: crate::jobs::handlers::package_install::BinaryRetrievalCallback =
             std::sync::Arc::new(|_key: String| {
@@ -412,7 +431,7 @@ mod tests {
                         Box<dyn std::future::Future<Output = raisin_error::Result<Vec<u8>>> + Send>,
                     >
             });
-        let out = outbound_content(Some(&never), &node, true)
+        let out = outbound_content(T, Some(&never), &node, true)
             .await
             .unwrap()
             .expect("content");
@@ -424,9 +443,9 @@ mod tests {
     /// A stale `size` must not become a way past the ceiling.
     #[tokio::test]
     async fn the_limit_is_re_checked_against_the_bytes_that_actually_arrived() {
-        let node = node_with_file(Some(3), "k");
+        let node = node_with_file(Some(3), KEY);
         let big = vec![0u8; (INLINE_CONTENT_LIMIT + 1) as usize];
-        let out = outbound_content(Some(&retrieval_of(big)), &node, true)
+        let out = outbound_content(T, Some(&retrieval_of(big)), &node, true)
             .await
             .unwrap()
             .expect("content");
@@ -456,7 +475,7 @@ mod tests {
         assert!(content_pending(&bare, true, &[]));
 
         // Step two: the bytes landed.
-        assert!(!content_pending(&node_with_file(Some(3), "k"), true, &[]));
+        assert!(!content_pending(&node_with_file(Some(3), KEY), true, &[]));
 
         // And a mount that does not carry content is never made to wait.
         assert!(!content_pending(&bare, false, &[]));
@@ -499,11 +518,45 @@ mod tests {
     /// an empty file at the provider that looks synced forever.
     #[tokio::test]
     async fn no_retrieval_wired_is_a_refusal_not_a_metadata_only_push() {
-        let node = node_with_file(Some(3), "k");
-        let err = outbound_content(None, &node, true).await.unwrap_err();
+        let node = node_with_file(Some(3), KEY);
+        let err = outbound_content(T, None, &node, true).await.unwrap_err();
         assert!(
             matches!(err, AdapterError::Config(ref m) if m.contains("binary retrieval")),
             "got {err:?}"
         );
+    }
+
+    /// A key outside the tenant is refused before anything is read: the
+    /// retrieval panics if it is ever called.
+    #[tokio::test]
+    async fn another_tenants_file_is_never_read_or_pushed() {
+        let never: crate::jobs::handlers::package_install::BinaryRetrievalCallback =
+            std::sync::Arc::new(|_key: String| {
+                Box::pin(async move {
+                    panic!("a foreign key must not be read");
+                    #[allow(unreachable_code)]
+                    Ok(Vec::new())
+                })
+                    as std::pin::Pin<
+                        Box<dyn std::future::Future<Output = raisin_error::Result<Vec<u8>>> + Send>,
+                    >
+            });
+        for (size, key) in [
+            (Some(3), "other/2026/01/02/photo.jpg"),
+            (
+                Some((INLINE_CONTENT_LIMIT + 1) as i64),
+                "other/2026/01/02/photo.jpg",
+            ),
+            (Some(3), "k"),
+        ] {
+            let node = node_with_file(size, key);
+            let err = outbound_content(T, Some(&never), &node, true)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, AdapterError::Config(ref m) if m.contains("outside this tenant")),
+                "{key}: {err:?}"
+            );
+        }
     }
 }

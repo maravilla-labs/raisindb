@@ -25,6 +25,7 @@ pub mod maintenance;
 pub mod mcp_connection_refresh;
 pub mod mcp_tool_discovery;
 pub mod node_delete_cleanup;
+mod package_blob_key;
 pub mod package_create_from_selection;
 pub mod package_export;
 pub mod package_install;

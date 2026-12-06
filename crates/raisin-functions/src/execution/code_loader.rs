@@ -174,7 +174,7 @@ where
     // UTF-8 decode that used to be unconditional is what made a `.wasm` entry
     // file fail with "Code is not valid UTF-8".
     let code = if language == FunctionLanguage::Wasm {
-        let bytes = extract_code_bytes_from_asset(&asset_node, binary_storage).await?;
+        let bytes = extract_code_bytes_from_asset(&asset_node, tenant_id, binary_storage).await?;
         // The cap is the CONFIGURED one (`[functions.wasm] max_artifact_bytes`),
         // read through the single accessor every acceptance point uses. Comparing
         // against the compiled-in default here instead is how an operator who
@@ -190,7 +190,7 @@ where
         }
         FunctionCode::Bytes(bytes)
     } else {
-        FunctionCode::Text(extract_code_from_asset(&asset_node, binary_storage).await?)
+        FunctionCode::Text(extract_code_from_asset(&asset_node, tenant_id, binary_storage).await?)
     };
 
     // Build metadata with network_policy and resource_limits from function node
@@ -400,7 +400,11 @@ pub fn extract_resource_limits(node: &Node) -> ResourceLimits {
 /// Resource's blob in binary storage. THE one place that answers "where do an
 /// asset's bytes live"; [`extract_code_from_asset`] is a UTF-8 decode over it,
 /// and a wasm artifact takes the bytes as they are.
-pub async fn extract_code_bytes_from_asset<B>(node: &Node, binary_storage: &B) -> Result<Arc<[u8]>>
+pub async fn extract_code_bytes_from_asset<B>(
+    node: &Node,
+    tenant_id: &str,
+    binary_storage: &B,
+) -> Result<Arc<[u8]>>
 where
     B: BinaryStorage,
 {
@@ -413,6 +417,15 @@ where
     if let Some(PropertyValue::Resource(res)) = node.properties.get("file") {
         if let Some(meta) = &res.metadata {
             if let Some(PropertyValue::String(storage_key)) = meta.get("storage_key") {
+                // The key is node content and could name another tenant's
+                // blob, which would then run (or be imported) as this
+                // tenant's code. Refused and logged, never read.
+                if !raisin_core::readable_blob_key(tenant_id, storage_key, "function_code") {
+                    return Err(raisin_error::Error::Validation(format!(
+                        "Asset node '{}' names code stored outside this tenant",
+                        node.path
+                    )));
+                }
                 let bytes = binary_storage.get(storage_key).await.map_err(|e| {
                     raisin_error::Error::storage(format!(
                         "Failed to load code from binary storage (key={}): {}",
@@ -433,11 +446,15 @@ where
 /// Extract code from an asset node as UTF-8 text.
 ///
 /// Tries inline "code" property first, then falls back to binary storage.
-pub async fn extract_code_from_asset<B>(node: &Node, binary_storage: &B) -> Result<String>
+pub async fn extract_code_from_asset<B>(
+    node: &Node,
+    tenant_id: &str,
+    binary_storage: &B,
+) -> Result<String>
 where
     B: BinaryStorage,
 {
-    let bytes = extract_code_bytes_from_asset(node, binary_storage).await?;
+    let bytes = extract_code_bytes_from_asset(node, tenant_id, binary_storage).await?;
     String::from_utf8(bytes.to_vec())
         .map_err(|e| raisin_error::Error::Validation(format!("Code is not valid UTF-8: {}", e)))
 }
@@ -509,7 +526,7 @@ where
         }
 
         // Load the code from the child asset node
-        match extract_code_from_asset(child, binary_storage).await {
+        match extract_code_from_asset(child, tenant_id, binary_storage).await {
             Ok(code) => {
                 files.insert(relative_path, code);
             }
@@ -728,7 +745,7 @@ where
             // Key format: "dir_name/filename.js" to match module resolver output
             let key = format!("{}/{}", dir_name, relative);
 
-            match extract_code_from_asset(child, binary_storage).await {
+            match extract_code_from_asset(child, tenant_id, binary_storage).await {
                 Ok(code) => {
                     // Whatever THIS module imports is a dependency of the
                     // function too — queue any directory it names.
@@ -971,5 +988,62 @@ import { log } from "../agent-shared/logger.js";
 "#;
         let dirs = collect_external_import_dirs(code);
         assert_eq!(dirs, vec!["agent-shared"]);
+    }
+
+    fn code_asset(storage_key: &str) -> Node {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert(
+            "storage_key".to_string(),
+            PropertyValue::String(storage_key.to_string()),
+        );
+        let mut node = Node {
+            path: "/lib/x/index.js".into(),
+            ..Default::default()
+        };
+        node.properties.insert(
+            "file".to_string(),
+            PropertyValue::Resource(raisin_models::nodes::properties::value::Resource {
+                uuid: "r".into(),
+                name: None,
+                size: None,
+                mime_type: None,
+                url: None,
+                metadata: Some(metadata),
+                is_loaded: None,
+                is_external: None,
+                created_at: chrono::Utc::now().into(),
+                updated_at: chrono::Utc::now().into(),
+            }),
+        );
+        node
+    }
+
+    #[tokio::test]
+    async fn code_is_read_only_from_a_key_of_the_functions_tenant() {
+        use raisin_binary::BinaryStorage;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = raisin_binary::FilesystemBinaryStorage::new(dir.path(), None);
+        let own = bin
+            .put_bytes(b"export default 1", None, Some("js"), None, Some("acme"))
+            .await
+            .unwrap();
+        let foreign = bin
+            .put_bytes(b"secret", None, Some("js"), None, Some("other"))
+            .await
+            .unwrap();
+
+        let code = extract_code_from_asset(&code_asset(&own.key), "acme", &bin)
+            .await
+            .unwrap();
+        assert_eq!(code, "export default 1");
+
+        let err = extract_code_from_asset(&code_asset(&foreign.key), "acme", &bin)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("outside this tenant"), "{err}");
+        let err = extract_code_bytes_from_asset(&code_asset(&foreign.key), "acme", &bin)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("outside this tenant"), "{err}");
     }
 }

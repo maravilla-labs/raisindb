@@ -285,12 +285,10 @@ impl<S: Storage + TransactionalStorage> PackageInstallHandler<S> {
         );
 
         // Get resource key from context metadata
-        let resource_key = context
-            .metadata
-            .get("resource_key")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| Error::Validation("Missing resource_key in job context".to_string()))?
-            .to_string();
+        let resource_key = crate::jobs::handlers::package_blob_key::package_resource_key(
+            context,
+            "package_install",
+        )?;
 
         // Get binary callback
         let binary_callback = self.binary_callback.as_ref().ok_or_else(|| {

@@ -184,7 +184,7 @@ pub async fn run_file(
             // synthetic metadata below reads it.
             let asset_language = language_for_file_name(&asset_node.name).unwrap_or_default();
             let code_result =
-                load_asset_function_code(&state_clone, &asset_node, asset_language).await;
+                load_asset_function_code(&state_clone, &tenant_clone, &asset_node, asset_language).await;
             match code_result {
                 Ok(c) => (
                     c,

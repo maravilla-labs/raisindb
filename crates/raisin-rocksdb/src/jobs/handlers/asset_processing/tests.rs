@@ -1,6 +1,8 @@
 //! Tests for asset processing helpers and types
 
-use super::helpers::{extract_mime_type, extract_storage_key, is_extractable_mime, is_image_mime};
+use super::helpers::{
+    extract_mime_type, extract_storage_key, is_extractable_mime, is_image_mime, tenant_storage_key,
+};
 use super::types::AssetProcessingResult;
 use chrono::Utc;
 use raisin_models::nodes::properties::value::Resource;
@@ -515,4 +517,22 @@ fn content_hash_is_read_from_every_spelling_the_writers_use() {
     assert_eq!(extract_content_hash(&top), Some("sha-top".to_string()));
 
     assert_eq!(extract_content_hash(&Node::default()), None);
+}
+
+#[test]
+fn only_a_key_of_the_jobs_tenant_is_read() {
+    let own = asset_with_file("acme/2026/01/02/a.pdf", "h");
+    assert_eq!(
+        tenant_storage_key(&own, "acme").unwrap().as_deref(),
+        Some("acme/2026/01/02/a.pdf")
+    );
+    let legacy = asset_with_file("2026/01/02/a.pdf", "h");
+    assert_eq!(
+        tenant_storage_key(&legacy, "acme").unwrap().as_deref(),
+        Some("2026/01/02/a.pdf")
+    );
+    let foreign = asset_with_file("other/2026/01/02/a.pdf", "h");
+    assert_eq!(tenant_storage_key(&foreign, "acme").unwrap(), None);
+    // No key at all stays an error, as before.
+    assert!(tenant_storage_key(&Node::default(), "acme").is_err());
 }

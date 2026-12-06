@@ -342,11 +342,12 @@ pub(crate) async fn load_function_modules_in(
 /// and the upload path use, so run-file cannot end up with a limit of its own.
 pub(super) async fn load_asset_function_code(
     state: &AppState,
+    tenant_id: &str,
     asset: &Node,
     language: FunctionLanguage,
 ) -> Result<FunctionCode, ApiError> {
     if language == FunctionLanguage::Wasm {
-        let bytes = extract_code_bytes_from_asset(asset, state.bin.as_ref())
+        let bytes = extract_code_bytes_from_asset(asset, tenant_id, state.bin.as_ref())
             .await
             .map_err(|e| ApiError::validation_failed(e.to_string()))?;
         let max = raisin_functions::max_wasm_artifact_bytes();
@@ -361,11 +362,17 @@ pub(super) async fn load_asset_function_code(
         return Ok(FunctionCode::Bytes(bytes));
     }
 
-    load_asset_text(state, asset).await.map(FunctionCode::Text)
+    load_asset_text(state, tenant_id, asset)
+        .await
+        .map(FunctionCode::Text)
 }
 
 /// Load text code content from an Asset node.
-async fn load_asset_text(state: &AppState, asset: &Node) -> Result<String, ApiError> {
+async fn load_asset_text(
+    state: &AppState,
+    tenant_id: &str,
+    asset: &Node,
+) -> Result<String, ApiError> {
     // Check inline code property first
     if let Some(code) = property_as_string(asset.properties.get("code")) {
         return Ok(code);
@@ -384,7 +391,7 @@ async fn load_asset_text(state: &AppState, asset: &Node) -> Result<String, ApiEr
         asset.properties.get("file"),
         Some(PropertyValue::Resource(_))
     ) {
-        return extract_code_from_asset(asset, state.bin.as_ref())
+        return extract_code_from_asset(asset, tenant_id, state.bin.as_ref())
             .await
             .map_err(|e| ApiError::validation_failed(e.to_string()));
     }

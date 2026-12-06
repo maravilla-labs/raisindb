@@ -95,6 +95,26 @@ pub fn blob_key_belongs_to_with(
     policy == BlobKeyPolicy::AllowLegacy && allow_legacy && is_legacy_key(key)
 }
 
+/// May a job or callback working for `tenant` READ the blob at `key`, a key
+/// it took from a node or from job data a node supplied?
+///
+/// [`blob_key_belongs_to`] with [`BlobKeyPolicy::AllowLegacy`], the rule the
+/// serving paths apply, so no background read admits a key a download would
+/// refuse. A refusal is logged with `reader` (which path refused); the caller
+/// then treats the blob as absent and never reads it.
+pub fn readable_blob_key(tenant: &str, key: &str, reader: &str) -> bool {
+    let ok = blob_key_belongs_to(tenant, key, BlobKeyPolicy::AllowLegacy);
+    if !ok {
+        tracing::warn!(
+            tenant = %tenant,
+            reader = %reader,
+            key = %key,
+            "refused to read a blob whose storage key is outside this tenant"
+        );
+    }
+    ok
+}
+
 /// The tenant context package builds write their blobs under:
 /// `{tenant}/{repo}/pkgbuild`, so an artifact key names its repository.
 pub fn artifact_key_namespace(tenant: &str, repo: &str) -> String {
@@ -118,6 +138,23 @@ pub fn is_artifact_key_of(tenant: &str, repo: &str, key: &str) -> bool {
 mod tests {
     use super::*;
     use BlobKeyPolicy::*;
+
+    #[test]
+    fn a_job_reads_only_its_own_tenants_keys() {
+        assert!(readable_blob_key("acme", "acme/2026/01/02/a.rap", "test"));
+        assert!(!readable_blob_key("acme", "other/2026/01/02/a.rap", "test"));
+        assert!(!readable_blob_key(
+            "acme",
+            "acme-evil/2026/01/02/a.rap",
+            "test"
+        ));
+        assert!(!readable_blob_key(
+            "acme",
+            "../acme/2026/01/02/a.rap",
+            "test"
+        ));
+        assert!(!readable_blob_key("acme", "k", "test"));
+    }
 
     fn owns(tenant: &str, key: &str, policy: BlobKeyPolicy) -> bool {
         blob_key_belongs_to_with(tenant, key, policy, true)

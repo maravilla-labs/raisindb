@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use super::helpers::{extract_mime_type, extract_storage_key, is_image_mime, process_extractable};
+use super::helpers::{
+    extract_mime_type, extract_storage_key, is_image_mime, process_extractable, tenant_storage_key,
+};
 use super::types::{AssetProcessingResult, BinaryRetrievalCallback};
 use super::{ExtractStatus, ExtractionArtifact};
 use crate::RocksDBStorage;
@@ -500,8 +502,10 @@ impl AssetProcessingHandler {
             }
         };
 
-        let data = match extract_storage_key(&node) {
-            Ok(storage_key) => match callback(storage_key.clone()).await {
+        let data = match tenant_storage_key(&node, &context.tenant_id) {
+            // Another tenant's key: refused and logged, never read.
+            Ok(None) => None,
+            Ok(Some(storage_key)) => match callback(storage_key.clone()).await {
                 Ok(data) => {
                     tracing::debug!(
                         job_id = %job.id, node_id = %node_id,

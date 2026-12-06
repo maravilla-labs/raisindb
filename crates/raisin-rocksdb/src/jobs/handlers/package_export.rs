@@ -157,8 +157,11 @@ impl<S: Storage + TransactionalStorage> PackageExportHandler<S> {
         self.report_progress(&job.id, 0.3, "Checking package resource")
             .await;
 
-        // Check if package has an existing resource (original .rap file)
-        let existing_blob_key = self.get_resource_key(&package_node);
+        // Check if package has an existing resource (original .rap file). A
+        // key outside this tenant is no archive: the HTTP export would serve
+        // whatever key the job answers, so it is never answered (the package
+        // is rebuilt instead).
+        let existing_blob_key = existing_archive_key(&package_node, &context.tenant_id);
 
         if let Some(blob_key) = existing_blob_key {
             // Package has existing resource - just return that key
@@ -240,23 +243,6 @@ impl<S: Storage + TransactionalStorage> PackageExportHandler<S> {
             &context.repo_id,
         );
         Ok(Some(value))
-    }
-
-    /// Get the resource key from a package node if it exists
-    fn get_resource_key(&self, node: &Node) -> Option<String> {
-        let resource = node.properties.get("resource")?;
-
-        let resource_obj = match resource {
-            PropertyValue::Object(obj) => obj,
-            _ => return None,
-        };
-
-        let key = resource_obj.get("key")?;
-
-        match key {
-            PropertyValue::String(s) => Some(s.clone()),
-            _ => None,
-        }
     }
 
     /// Build a minimal package with just the manifest
@@ -488,4 +474,54 @@ struct PackageProvides {
 struct PackageDependency {
     name: String,
     version: String,
+}
+
+/// The stored `.rap` a package node names, when `tenant` may read it.
+///
+/// The key is node content (`resource.key`), so it can name any blob; one
+/// outside the tenant is refused and logged ([`raisin_core::readable_blob_key`])
+/// and the package counts as having no archive.
+fn existing_archive_key(node: &Node, tenant: &str) -> Option<String> {
+    let PropertyValue::Object(resource) = node.properties.get("resource")? else {
+        return None;
+    };
+    let PropertyValue::String(key) = resource.get("key")? else {
+        return None;
+    };
+    raisin_core::readable_blob_key(tenant, key, "package_export").then(|| key.clone())
+}
+
+#[cfg(test)]
+mod archive_key_tests {
+    use super::*;
+
+    fn package_naming(key: &str) -> Node {
+        let mut resource = std::collections::HashMap::new();
+        resource.insert("key".to_string(), PropertyValue::String(key.to_string()));
+        let mut node = Node::default();
+        node.properties
+            .insert("resource".to_string(), PropertyValue::Object(resource));
+        node
+    }
+
+    #[test]
+    fn the_tenants_own_archive_is_answered() {
+        assert_eq!(
+            existing_archive_key(&package_naming("acme/2026/01/02/p.rap"), "acme").as_deref(),
+            Some("acme/2026/01/02/p.rap")
+        );
+        assert_eq!(
+            existing_archive_key(&package_naming("2026/01/02/p.rap"), "acme").as_deref(),
+            Some("2026/01/02/p.rap")
+        );
+    }
+
+    #[test]
+    fn another_tenants_archive_is_never_answered() {
+        assert_eq!(
+            existing_archive_key(&package_naming("other/2026/01/02/p.rap"), "acme"),
+            None
+        );
+        assert_eq!(existing_archive_key(&Node::default(), "acme"), None);
+    }
 }

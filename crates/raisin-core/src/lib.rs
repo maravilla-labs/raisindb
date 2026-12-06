@@ -54,7 +54,7 @@ pub use asset_urls::{
 };
 pub use blob_scope::{
     artifact_key_namespace, blob_key_belongs_to, blob_key_belongs_to_with, is_artifact_key_of,
-    is_legacy_key, legacy_keys_allowed, BlobKeyPolicy,
+    is_legacy_key, legacy_keys_allowed, readable_blob_key, BlobKeyPolicy,
 };
 pub use public_origin::{
     build_public_asset_url, public_asset_branch_allowed, public_origin_for_tenant,

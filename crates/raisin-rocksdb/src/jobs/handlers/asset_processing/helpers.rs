@@ -47,6 +47,17 @@ pub(crate) fn extract_storage_key(node: &Node) -> Result<String> {
         .ok_or_else(|| Error::Validation(format!("No storage key found for node: {}", node.id)))
 }
 
+/// The storage key this job may read for `node`, working for `tenant`.
+///
+/// `Ok(None)` when the node names a key outside the tenant: the key is node
+/// content and could name another tenant's blob, which would then be
+/// extracted, OCR'd and indexed here. It is refused and logged
+/// ([`raisin_core::readable_blob_key`]) and never read.
+pub(crate) fn tenant_storage_key(node: &Node, tenant: &str) -> Result<Option<String>> {
+    let key = extract_storage_key(node)?;
+    Ok(raisin_core::readable_blob_key(tenant, &key, "asset_processing").then_some(key))
+}
+
 /// Process a PDF file and extract text
 pub(super) async fn process_pdf(
     data: &[u8],
