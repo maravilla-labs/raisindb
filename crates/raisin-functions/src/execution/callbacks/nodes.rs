@@ -622,12 +622,25 @@ where
 // HELPER FUNCTIONS
 // ============================================================================
 
+/// A node NAME is one path segment: not empty, no `/`, not `.` or `..`. A name with a slash or a dot segment would land
+/// the node somewhere else than under the parent the caller named (and the caller's checks on that parent), so it is
+/// refused rather than normalised.
+pub fn validate_node_name(name: &str) -> raisin_error::Result<()> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(raisin_error::Error::Validation(format!(
+            "invalid node name `{name}`: a name is one path segment (no `/`, not `.` or `..`)"
+        )));
+    }
+    Ok(())
+}
+
 /// Parse node creation data from JSON.
 pub fn parse_node_create_data(parent_path: &str, data: Value) -> raisin_error::Result<Node> {
     let name = data
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| raisin_error::Error::Validation("Missing 'name' field".to_string()))?;
+    validate_node_name(name)?;
 
     let node_type = data
         .get("node_type")
@@ -912,5 +925,34 @@ mod tests {
             stmt.params[3],
             Value::String("studio:AutomationPage".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod node_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_one_path_segment() {
+        for bad in ["", "a/b", "/a", "a/", ".", "..", "../x"] {
+            assert!(validate_node_name(bad).is_err(), "{bad:?} must be refused");
+            assert!(
+                parse_node_create_data(
+                    "/e/qa",
+                    serde_json::json!({ "name": bad, "node_type": "x:Y" })
+                )
+                .is_err(),
+                "{bad:?}"
+            );
+        }
+        for ok in ["q1", "so-2026-0001", "a.b", "..a", "l010"] {
+            assert!(validate_node_name(ok).is_ok(), "{ok:?}");
+        }
+        let n = parse_node_create_data(
+            "/e/qa",
+            serde_json::json!({ "name": "q1", "node_type": "x:Y" }),
+        )
+        .unwrap();
+        assert_eq!(n.path, "/e/qa/q1");
     }
 }

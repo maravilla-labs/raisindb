@@ -426,6 +426,7 @@ impl Tool for CreateNodeTool {
         let parent_path = require_str(&args, "parent_path")?;
         let name = require_str(&args, "name")?;
         let node_type = require_str(&args, "node_type")?;
+        segment(name)?;
         if self.hidden.iter().any(|h| h == node_type) {
             return Err(McpError::invalid_params(format!(
                 "node type `{node_type}` is not available through this MCP server's data tools"
@@ -441,7 +442,9 @@ impl Tool for CreateNodeTool {
             "node_type": node_type,
             "properties": properties,
         });
-        refuse_hidden(&self.backend, &self.hidden, &workspace, parent_path).await?;
+        // the FULL path the node would get: its parent and every ancestor (a name is one segment, checked first)
+        let full = format!("{}/{name}", parent_path.trim_end_matches('/'));
+        refuse_hidden(&self.backend, &self.hidden, &workspace, &full).await?;
         let created = self
             .backend
             .node_create(&workspace, parent_path, data)
@@ -699,6 +702,10 @@ impl Tool for ReorderNodeTool {
         let before = args.get("before").and_then(Value::as_str);
         let after = args.get("after").and_then(Value::as_str);
         let position = args.get("position").and_then(Value::as_u64);
+        segment(name)?;
+        for sibling in [before, after].into_iter().flatten() {
+            segment(sibling)?;
+        }
         let child = format!("{}/{name}", parent_path.trim_end_matches('/'));
         refuse_hidden(&self.backend, &self.hidden, &workspace, &child).await?;
         for sibling in [before, after].into_iter().flatten() {
@@ -839,6 +846,13 @@ impl Tool for ListWorkspacesTool {
     }
 }
 
+/// A node name (or a sibling named by name) is ONE path segment: a `/` or a `.` / `..` segment would put the node
+/// somewhere else than under the parent the checks ran on.
+fn segment(name: &str) -> Result<()> {
+    raisin_functions::execution::callbacks::nodes::validate_node_name(name)
+        .map_err(|e| McpError::invalid_params(e.to_string()))
+}
+
 /// Extract a required string field from a tool's argument object.
 fn require_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
@@ -884,6 +898,34 @@ mod hidden_type_tests {
     }
     fn not_found(e: McpError) -> bool {
         e.to_string().contains("not found")
+    }
+
+    #[tokio::test]
+    async fn a_name_cannot_reach_below_a_hidden_node_or_anywhere_else() {
+        let mock = store();
+        let api: DataBackend = mock.clone();
+        let create = CreateNodeTool::new(api.clone(), allowed()).with_hidden_types(hidden());
+        for name in ["q1/v9", "../qa/q1/x", "..", ".", "a/b"] {
+            let e = create
+                .call(&me(), json!({ "parent_path": "/e/qa", "name": name, "node_type": "studio:Note", "workspace": "events" }))
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains("one path segment"), "{name}: {e}");
+        }
+        let ro = ReorderNodeTool::new(api.clone(), allowed()).with_hidden_types(hidden());
+        assert!(ro.call(&me(), json!({ "parent_path": "/e", "name": "qa/q1", "position": 0, "workspace": "events" })).await.is_err());
+        assert!(ro.call(&me(), json!({ "parent_path": "/e/qa", "name": "q2", "after": "../qa/q1", "workspace": "events" })).await.is_err());
+        // a plain name under a visible parent: checked on its full path, and created
+        let before = mock.sql_queries().len();
+        assert!(create.call(&me(), json!({ "parent_path": "/e/qa", "name": "q2", "node_type": "studio:Note", "workspace": "events" })).await.is_ok());
+        let checked = &mock.sql_queries()[before];
+        assert!(
+            checked["params"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("/e/qa/q2")),
+            "the full path is checked: {checked}"
+        );
     }
 
     #[test]

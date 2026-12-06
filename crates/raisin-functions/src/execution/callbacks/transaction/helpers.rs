@@ -78,6 +78,7 @@ pub(crate) fn parse_node_create_data(parent_path: &str, data: Value) -> raisin_e
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| raisin_error::Error::Validation("Missing 'name' field".to_string()))?;
+    crate::execution::callbacks::nodes::validate_node_name(name)?;
 
     let node_type = data
         .get("node_type")
