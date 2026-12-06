@@ -933,3 +933,168 @@ fn reserved_keys_are_judged_except_the_server_stamped_ones() {
     )
     .is_empty());
 }
+
+/// What `UPDATE ws SET properties = properties || $1::jsonb` hands the write
+/// path for a stored bag: every value rendered to JSON and read back with
+/// `PropertyValue::from_json`.
+fn sql_round_trip(stored: &HashMap<String, PropertyValue>) -> HashMap<String, PropertyValue> {
+    stored
+        .iter()
+        .map(|(k, v)| {
+            let json = serde_json::to_value(v).expect("render");
+            (k.clone(), PropertyValue::from_json(&json))
+        })
+        .collect()
+}
+
+/// A stored bag as the typed deserializer (node API, functions) writes it.
+fn stored_bag() -> HashMap<String, PropertyValue> {
+    let date: PropertyValue =
+        serde_json::from_value(serde_json::json!("2026-12-04T07:00:00Z")).expect("date");
+    assert!(matches!(date, PropertyValue::Date(_)), "stored as Date");
+    HashMap::from([
+        ("scheduled_at".to_string(), date),
+        ("parts_short".to_string(), PropertyValue::Vector(vec![])),
+        ("weights".to_string(), PropertyValue::Vector(vec![0.5, 2.0])),
+        ("qty".to_string(), PropertyValue::Float(1.0)),
+        ("count".to_string(), PropertyValue::Integer(3)),
+        (
+            "notes".to_string(),
+            PropertyValue::String("a note".to_string()),
+        ),
+        ("cleared".to_string(), PropertyValue::Null),
+    ])
+}
+
+#[test]
+fn the_same_value_in_another_representation_is_not_a_change() {
+    let stored = stored_bag();
+    let echoed = sql_round_trip(&stored);
+    // the SQL path really does change the representations
+    assert!(matches!(echoed["scheduled_at"], PropertyValue::String(_)));
+    assert!(matches!(echoed["parts_short"], PropertyValue::Array(_)));
+    assert_ne!(stored["scheduled_at"], echoed["scheduled_at"]);
+    // but nothing changed
+    assert!(changed_property_keys(&stored, &echoed).is_empty());
+    assert!(changed_property_keys(&echoed, &stored).is_empty());
+    // the stored Date echoed as a string in any spelling of the same instant
+    for spelling in [
+        "2026-12-04T07:00:00Z",
+        "2026-12-04T07:00:00+00:00",
+        "2026-12-04T08:00:00+01:00",
+    ] {
+        let mut other = echoed.clone();
+        other.insert(
+            "scheduled_at".to_string(),
+            PropertyValue::String(spelling.to_string()),
+        );
+        assert!(
+            changed_property_keys(&stored, &other).is_empty(),
+            "{spelling}"
+        );
+    }
+    // a String stored, the same instant written as a Date (the node API echo)
+    let as_string = HashMap::from([(
+        "at".to_string(),
+        PropertyValue::String("2026-12-04T07:00:00Z".to_string()),
+    )]);
+    let as_date = HashMap::from([("at".to_string(), stored["scheduled_at"].clone())]);
+    assert!(changed_property_keys(&as_string, &as_date).is_empty());
+    // but two STRINGS are compared as text: respelling one is a change
+    let respelled = HashMap::from([(
+        "at".to_string(),
+        PropertyValue::String("2026-12-04T07:00:00+00:00".to_string()),
+    )]);
+    assert_eq!(changed_property_keys(&as_string, &respelled), vec!["at"]);
+    // a field-limited write together with the echo: only the field it changes
+    let mut patch = echoed.clone();
+    patch.insert(
+        "notes".to_string(),
+        PropertyValue::String("changed".to_string()),
+    );
+    assert_eq!(changed_property_keys(&stored, &patch), vec!["notes"]);
+}
+
+#[test]
+fn a_real_change_is_still_a_change_whatever_its_representation() {
+    let stored = stored_bag();
+    let echoed = sql_round_trip(&stored);
+    let with = |k: &str, v: PropertyValue| {
+        let mut m = echoed.clone();
+        m.insert(k.to_string(), v);
+        m
+    };
+    let s = |v: &str| PropertyValue::String(v.to_string());
+    for (key, value) in [
+        // another instant, as a string and as a Date
+        ("scheduled_at", s("2026-12-05T07:00:00Z")),
+        (
+            "scheduled_at",
+            serde_json::from_value(serde_json::json!("2026-12-04T07:00:01Z")).unwrap(),
+        ),
+        // the date replaced by text, by null
+        ("scheduled_at", s("tomorrow")),
+        ("scheduled_at", PropertyValue::Null),
+        // the empty list given an element, replaced by null or an empty object
+        ("parts_short", PropertyValue::Array(vec![s("x")])),
+        ("parts_short", PropertyValue::Null),
+        ("parts_short", PropertyValue::Object(HashMap::new())),
+        // a list with another element
+        (
+            "weights",
+            PropertyValue::Array(vec![PropertyValue::Float(0.5), PropertyValue::Float(3.0)]),
+        ),
+        // a number to another number, a float to an integer of the same size, to a string
+        ("qty", PropertyValue::Float(2.0)),
+        ("qty", PropertyValue::Integer(1)),
+        ("count", PropertyValue::Float(3.5)),
+        ("count", s("3")),
+        // text to null, null to text
+        ("notes", PropertyValue::Null),
+        ("cleared", s("")),
+    ] {
+        assert_eq!(
+            changed_property_keys(&stored, &with(key, value.clone())),
+            vec![key.to_string()],
+            "{key} = {value:?} must count as a change"
+        );
+    }
+    // a key added, even as null, and a key removed
+    assert_eq!(
+        changed_property_keys(&stored, &with("new_key", PropertyValue::Null)),
+        vec!["new_key"]
+    );
+    let mut removed = echoed.clone();
+    removed.remove("parts_short");
+    assert_eq!(
+        changed_property_keys(&stored, &removed),
+        vec!["parts_short"]
+    );
+}
+
+#[test]
+fn a_field_limited_technician_may_echo_a_stamped_work_order() {
+    // The regression: the field app's `properties || {notes}` on a work order the
+    // worker had stamped (scheduled_at as Date, parts_short as an empty list).
+    let auth = technician(&["/employees/a"], vec![field_update(&["notes", "status"])]);
+    let mut node = work_order(&["/employees/a"]);
+    node.properties.extend(stored_bag());
+    let mut written = sql_round_trip(&node.properties);
+    written.insert(
+        "notes".to_string(),
+        PropertyValue::String("on site".to_string()),
+    );
+    let keys = changed_property_keys(&node.properties, &written);
+    assert_eq!(keys, vec!["notes"]);
+    assert!(forbidden_update_fields(&node, &keys, &auth, &make_scope()).is_empty());
+    // and the stamped date itself stays out of reach
+    written.insert(
+        "scheduled_at".to_string(),
+        PropertyValue::String("2027-01-01T00:00:00Z".to_string()),
+    );
+    let keys = changed_property_keys(&node.properties, &written);
+    assert_eq!(
+        forbidden_update_fields(&node, &keys, &auth, &make_scope()),
+        vec!["scheduled_at"]
+    );
+}

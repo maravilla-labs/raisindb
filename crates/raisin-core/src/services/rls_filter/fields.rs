@@ -32,6 +32,7 @@ use raisin_models::auth::AuthContext;
 use raisin_models::nodes::properties::PropertyValue;
 use raisin_models::nodes::{Node, RESERVED_MIXINS_KEY, RESERVED_SUPERTYPES_KEY};
 use raisin_models::permissions::{Operation, Permission, PermissionScope};
+use raisin_models::StorageTimestamp;
 use raisin_rel::eval::RelationResolver;
 
 use super::context::{evaluate_rel_condition, evaluate_rel_condition_async};
@@ -47,15 +48,19 @@ fn server_stamped(key: &str) -> bool {
 }
 
 /// The property keys a write changes: added, removed, or holding a different
-/// value. Sorted; only the [`SERVER_STAMPED_KEYS`] are left out.
+/// value ([`same_value`]: the same value in another representation is not a
+/// change). Sorted; only the [`SERVER_STAMPED_KEYS`] are left out.
 pub fn changed_property_keys(
     before: &HashMap<String, PropertyValue>,
     after: &HashMap<String, PropertyValue>,
 ) -> Vec<String> {
     let mut keys: BTreeSet<&String> = BTreeSet::new();
     for (k, v) in after {
-        if before.get(k) != Some(v) {
-            keys.insert(k);
+        match before.get(k) {
+            Some(stored) if same_value(stored, v) => {}
+            _ => {
+                keys.insert(k);
+            }
         }
     }
     for k in before.keys() {
@@ -67,6 +72,42 @@ pub fn changed_property_keys(
         .filter(|k| !server_stamped(k))
         .cloned()
         .collect()
+}
+
+/// Whether a written value is the stored one, possibly in another
+/// representation.
+///
+/// The write paths do not all build values alike: a value written through the
+/// typed deserializer (node API, functions) holds an RFC3339 string as `Date`
+/// and a list as `Vector`, while SQL DML (`SET properties = properties ||
+/// $1::jsonb`) renders the stored bag to JSON and reads it back with
+/// `PropertyValue::from_json`, which keeps strings and arrays as they are.
+/// Compared with `!=`, a write that echoed an untouched `Date` (now a `String`)
+/// or an empty `Vector` (now an `Array`) "changed" it, and a field-limited
+/// grant refused a write that changed nothing.
+///
+/// Two values are the same when they are equal; when one is a `Date` and the
+/// other a string naming the same instant (whatever its offset spelling); or
+/// when their JSON renderings read back identically
+/// (`PropertyValue::into_json_round_trip`, the very conversion the SQL path
+/// applies to the stored value). Anything else is a change: another instant,
+/// another element, `null` in place of a value, a number of another kind, a
+/// string for a number, so no grant is widened.
+pub fn same_value(stored: &PropertyValue, written: &PropertyValue) -> bool {
+    if stored == written {
+        return true;
+    }
+    match (stored, written) {
+        (PropertyValue::Date(d), PropertyValue::String(s))
+        | (PropertyValue::String(s), PropertyValue::Date(d)) => {
+            return serde_json::from_value::<StorageTimestamp>(serde_json::Value::String(
+                s.clone(),
+            ))
+            .is_ok_and(|t| &t == d);
+        }
+        _ => {}
+    }
+    stored.clone().into_json_round_trip() == written.clone().into_json_round_trip()
 }
 
 /// The top-level property keys a write of `property_path` may change

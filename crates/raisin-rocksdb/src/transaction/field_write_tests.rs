@@ -532,3 +532,91 @@ async fn reserved_keys_are_never_the_callers() {
     .await
     .unwrap();
 }
+
+/// `UPDATE ws SET properties = properties || $1::jsonb` as the SQL executor runs it: the stored bag rendered to JSON,
+/// read back with `PropertyValue::from_json`, the patch merged in.
+fn sql_merge(stored: &Node, patch: &[(&str, PropertyValue)]) -> Node {
+    let mut n = stored.clone();
+    n.properties = stored
+        .properties
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                PropertyValue::from_json(&serde_json::to_value(v).unwrap()),
+            )
+        })
+        .collect();
+    for (k, v) in patch {
+        n.properties.insert(k.to_string(), v.clone());
+    }
+    n
+}
+
+#[tokio::test]
+async fn an_sql_merge_echoes_a_stored_date_and_empty_list_without_changing_them() {
+    let (_dir, s) = storage().await;
+    // stored the way a function writes it: the RFC3339 string as Date, the empty list as Vector
+    let mut wo = work_order(&["/employees/a"]);
+    let date: PropertyValue =
+        serde_json::from_value(serde_json::json!("2026-12-04T07:00:00Z")).unwrap();
+    assert!(matches!(date, PropertyValue::Date(_)));
+    wo.properties.insert("scheduled_at".into(), date.clone());
+    wo.properties
+        .insert("parts_short".into(), PropertyValue::Vector(vec![]));
+    write(&s, AuthContext::system(), &wo, true).await.unwrap();
+    let stored = read(&s).await;
+    assert_eq!(
+        stored.properties.get("scheduled_at"),
+        Some(&date),
+        "the stored value is a Date"
+    );
+    let tech = user(
+        "tech",
+        &["/employees/a"],
+        vec![crew_read(), crew_update(&["status", "notes"])],
+    );
+
+    // the field app's write: only notes changes; the echoed Date (now a String) and [] (now Array) are no change
+    let notes = PropertyValue::String("on site".into());
+    write(
+        &s,
+        tech.clone(),
+        &sql_merge(&stored, &[("notes", notes.clone())]),
+        false,
+    )
+    .await
+    .expect("an echo of unchanged values in another representation is not refused");
+    assert_eq!(read(&s).await.properties.get("notes"), Some(&notes));
+
+    // a real change of either is still refused, and nothing of it lands
+    let now = read(&s).await;
+    for (key, value) in [
+        (
+            "scheduled_at",
+            PropertyValue::String("2027-01-01T00:00:00Z".into()),
+        ),
+        ("scheduled_at", PropertyValue::Null),
+        (
+            "parts_short",
+            PropertyValue::Array(vec![PropertyValue::String("x".into())]),
+        ),
+        ("parts_short", PropertyValue::Null),
+    ] {
+        let r = write(
+            &s,
+            tech.clone(),
+            &sql_merge(
+                &now,
+                &[
+                    ("notes", PropertyValue::String("x".into())),
+                    (key, value.clone()),
+                ],
+            ),
+            false,
+        )
+        .await;
+        assert!(denied(r), "{key} = {value:?} must be refused");
+        assert_eq!(read(&s).await.properties.get("notes"), Some(&notes));
+    }
+}
