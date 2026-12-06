@@ -46,6 +46,27 @@ pub(super) fn require_auth(auth: Option<Extension<AuthContext>>) -> Result<AuthC
     Ok(auth)
 }
 
+/// A scoped API key works in its one repository only. The upload routes name
+/// the repository in the body, so the edge cannot check it: this does, before
+/// anything is resolved for `repository`. Every other caller passes.
+pub(super) fn require_scope(auth: &AuthContext, repository: &str) -> Result<(), ApiError> {
+    match auth.scoped_repo.as_deref() {
+        Some(scoped) if scoped != repository => {
+            tracing::warn!(
+                key_repo = %scoped,
+                repository = %repository,
+                "scoped API key refused for an upload outside its repository"
+            );
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "SCOPED_KEY_REPOSITORY",
+                "this API key works in another repository",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn forbidden(path: &str, operation: &str) -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
@@ -150,19 +171,27 @@ pub(super) async fn authorize_session_write(
     if auth.is_system {
         return Ok(());
     }
+    require_scope(auth, &session.repository)?;
     validate_path(&session.path)?;
-    let uid = auth.user_id.clone().unwrap_or_default();
-    let resolved = state
-        .permission_service
-        .resolve_for_identity_id(
-            &session.tenant_id,
-            &session.repository,
-            &session.branch,
-            &uid,
-        )
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to resolve permissions: {e}")))?;
-    let auth = with_session_permissions(auth, resolved);
+    let auth = if auth.scoped_repo.is_some() {
+        // A scoped key has no identity to resolve: its permissions are its
+        // roles, already resolved for the one repository it works in (which
+        // `require_scope` just confirmed is the session's).
+        auth.clone()
+    } else {
+        let uid = auth.user_id.clone().unwrap_or_default();
+        let resolved = state
+            .permission_service
+            .resolve_for_identity_id(
+                &session.tenant_id,
+                &session.repository,
+                &session.branch,
+                &uid,
+            )
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to resolve permissions: {e}")))?;
+        with_session_permissions(auth, resolved)
+    };
 
     let scope_of = || {
         StorageScope::new(
@@ -418,6 +447,18 @@ mod tests {
         );
         assert!(create(&granted, "/other/a.png").is_ok());
         assert!(create(&granted, "/inbound/a.png").is_err());
+    }
+
+    #[test]
+    fn a_scoped_key_uploads_only_into_its_own_repository() {
+        let mut scoped = AuthContext::for_user("apikey:k");
+        scoped.scoped_repo = Some("studio".into());
+        assert!(require_scope(&scoped, "studio").is_ok());
+        let refused = require_scope(&scoped, "other").unwrap_err();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        // Unscoped callers are not affected.
+        assert!(require_scope(&AuthContext::for_user("u1"), "other").is_ok());
+        assert!(require_scope(&AuthContext::system(), "other").is_ok());
     }
 
     #[test]

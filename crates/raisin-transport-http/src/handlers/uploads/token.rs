@@ -28,7 +28,9 @@ use raisin_models::auth::AuthContext;
 
 use crate::{error::ApiError, middleware::TenantInfo, state::AppState};
 
-use super::authorize::{authorize_session_write, require_auth, require_owner, validate_path};
+use super::authorize::{
+    authorize_session_write, require_auth, require_owner, require_scope, validate_path,
+};
 use super::create::build_session;
 use super::types::UploadSession;
 
@@ -215,6 +217,8 @@ pub async fn mint_token(
 ) -> Result<(StatusCode, Json<MintUploadTokenResponse>), ApiError> {
     // Anonymous callers and upload tokens themselves are refused here.
     let auth = require_auth(auth)?;
+    // A scoped key mints for its own repository only (the route names none).
+    require_scope(&auth, &req.repository)?;
     if req.repository.is_empty() || req.workspace.is_empty() {
         return Err(ApiError::validation_failed(
             "repository and workspace are required",

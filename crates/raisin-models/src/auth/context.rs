@@ -116,6 +116,16 @@ pub struct AuthContext {
     /// from a claim; [`Self::user_key`] reads only this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_home: Option<String>,
+
+    /// The ONE repository a scoped API key works in (its `scope.repo`), set by
+    /// the scoped-key resolver; `None` for every other caller.
+    ///
+    /// A route that names its repository in the path is refused for any other
+    /// one at the edge. A route that names it in the BODY (the upload routes)
+    /// must compare against this before it resolves or checks anything: the
+    /// key's roles are roles of this repository and mean nothing in another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_repo: Option<String>,
 }
 
 impl Default for AuthContext {
@@ -146,6 +156,7 @@ impl AuthContext {
             agent: None,
             visitor_home: None,
             resolved_home: None,
+            scoped_repo: None,
         }
     }
 
@@ -174,6 +185,7 @@ impl AuthContext {
             agent: None,
             visitor_home: None,
             resolved_home: None,
+            scoped_repo: None,
         }
     }
 
@@ -220,6 +232,7 @@ impl AuthContext {
             agent: None,
             visitor_home: None,
             resolved_home: None,
+            scoped_repo: None,
         }
     }
 
@@ -244,6 +257,7 @@ impl AuthContext {
             agent: None,
             visitor_home: None,
             resolved_home: None,
+            scoped_repo: None,
         }
     }
 
@@ -283,6 +297,7 @@ impl AuthContext {
             agent: None,
             visitor_home: None,
             resolved_home: None,
+            scoped_repo: None,
         }
     }
 

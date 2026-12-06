@@ -173,6 +173,10 @@ async fn env(label: &str) -> Env {
     for (id, props) in [
         ("site_reader", role("site_reader", "stories", &["read"])),
         ("acl_writer", role("acl_writer", ACL, &["create", "update"])),
+        (
+            "uploader",
+            role("uploader", "stories", &["create", "update"]),
+        ),
     ] {
         nodes
             .add(
@@ -401,4 +405,111 @@ async fn role_checks_and_the_shared_resolver() {
         .await
         .unwrap()
         .is_none());
+}
+
+fn post_json(uri: &str, bearer: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn token_request(repo: &str) -> serde_json::Value {
+    serde_json::json!({
+        "repository": repo,
+        "workspace": "stories",
+        "folder": "/inbound",
+        "extension": "png",
+    })
+}
+
+fn upload_request(repo: &str) -> serde_json::Value {
+    serde_json::json!({
+        "repository": repo,
+        "workspace": "stories",
+        "path": "/inbound/a.png",
+        "filename": "a.png",
+        "file_size": 4,
+        "content_type": "image/png",
+    })
+}
+
+/// The upload routes name the repository in the body, not the path: a scoped
+/// key reaches them, and the handler holds it to its own repository.
+#[tokio::test]
+async fn a_scoped_key_mints_upload_tokens_for_its_own_repository_only() {
+    let env = env("scoped-upload-tokens").await;
+    let (_, token) = mint(&env, &["uploader"]);
+
+    let (status, text) = send(
+        &env.app,
+        post_json("/api/uploads/tokens", &token, token_request(REPO)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "own repository: {text}");
+    assert!(text.contains("\"token\""), "{text}");
+
+    let (status, text) = send(
+        &env.app,
+        post_json("/api/uploads/tokens", &token, token_request(OTHER)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "other repository: {text}");
+    assert!(text.contains("SCOPED_KEY_REPOSITORY"), "{text}");
+
+    // Its roles still decide inside its repository: a reader mints nothing.
+    let (_, reader) = mint(&env, &["site_reader"]);
+    let (status, text) = send(
+        &env.app,
+        post_json("/api/uploads/tokens", &reader, token_request(REPO)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "reader: {text}");
+}
+
+#[tokio::test]
+async fn a_scoped_key_opens_upload_sessions_in_its_own_repository_only() {
+    let env = env("scoped-upload-sessions").await;
+    let (_, token) = mint(&env, &["uploader"]);
+
+    let (status, text) = send(
+        &env.app,
+        post_json("/api/uploads", &token, upload_request(REPO)),
+    )
+    .await;
+    assert!(
+        status == StatusCode::CREATED || status == StatusCode::OK,
+        "own repository: {status} {text}"
+    );
+    let upload_id = serde_json::from_str::<serde_json::Value>(&text).unwrap()["upload_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!upload_id.is_empty(), "{text}");
+    // The session routes (named by id) are reachable for the key that opened it.
+    let (status, text) = send(&env.app, get(&format!("/api/uploads/{upload_id}"), &token)).await;
+    assert_eq!(status, StatusCode::OK, "status of its own session: {text}");
+
+    let (status, text) = send(
+        &env.app,
+        post_json("/api/uploads", &token, upload_request(OTHER)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "other repository: {text}");
+}
+
+#[tokio::test]
+async fn an_unscoped_key_mints_upload_tokens_in_any_repository() {
+    let env = env("unscoped-upload-tokens").await;
+    for repo in [REPO, OTHER] {
+        let (status, text) = send(
+            &env.app,
+            post_json("/api/uploads/tokens", &env.admin_key, token_request(repo)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{repo}: {text}");
+    }
 }

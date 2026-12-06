@@ -229,7 +229,11 @@ pub(crate) async fn scoped_key_context(
 }
 
 /// Whether a scoped key for `repo` may be used on `path`: only when the path
-/// names exactly that repository.
+/// names exactly that repository, or on the upload routes, which name it in
+/// the body and compare it with [`AuthContext::scoped_repo`] themselves
+/// (`handlers/uploads/authorize.rs`, `require_scope`).
+///
+/// [`AuthContext::scoped_repo`]: raisin_models::auth::AuthContext::scoped_repo
 pub(crate) fn scoped_key_admits_path(repo: &str, path: &str) -> bool {
     // Management and admin surfaces carry a tenant or a resource name where a
     // repository usually sits (`/api/management/repositories/…`,
@@ -245,6 +249,9 @@ pub(crate) fn scoped_key_admits_path(repo: &str, path: &str) -> bool {
             | ["management", ..]
     ) {
         return false;
+    }
+    if matches!(segs.as_slice(), ["api", "uploads", ..]) {
+        return true;
     }
     extract_repo_from_path(path).as_deref() == Some(repo)
 }
@@ -926,6 +933,11 @@ mod scoped_key_path_tests {
             "/api/sql/studio/main",
             "/api/functions/studio/plan-entitlement/invoke",
             "/api/repos/studio/packages",
+            // The repository is in the body; the handlers check it.
+            "/api/uploads",
+            "/api/uploads/tokens",
+            "/api/uploads/abc123",
+            "/api/uploads/abc123/complete",
         ] {
             assert!(scoped_key_admits_path("studio", ok), "{ok}");
         }

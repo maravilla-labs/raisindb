@@ -178,9 +178,9 @@ impl<S: Storage> PermissionService<S> {
             resolved.direct_roles.clear();
             resolved.is_system_admin = false;
         }
-        Ok(Some(
-            AuthContext::for_user(principal).with_permissions(resolved),
-        ))
+        let mut context = AuthContext::for_user(principal).with_permissions(resolved);
+        context.scoped_repo = Some(scope.repo.clone());
+        Ok(Some(context))
     }
 }
 
