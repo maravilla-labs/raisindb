@@ -87,10 +87,10 @@ pub(crate) async fn handle_external_upload<S: Storage + TransactionalStorage + '
                         {
                             // Only a blob provably this tenant's: the key is
                             // node content and could name anyone's file.
-                            if raisin_core::blob_key_belongs_to(
+                            if raisin_core::deletable_blob_key(
                                 tenant_id,
                                 storage_key,
-                                raisin_core::BlobKeyPolicy::Strict,
+                                "external_upload_replace",
                             ) {
                                 let _ = state.bin.delete(storage_key).await;
                             }

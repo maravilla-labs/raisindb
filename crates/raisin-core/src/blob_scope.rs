@@ -115,6 +115,26 @@ pub fn readable_blob_key(tenant: &str, key: &str, reader: &str) -> bool {
     ok
 }
 
+/// May a request or job working for `tenant` DELETE the blob at `key`, a key
+/// it took from a node or its metadata?
+///
+/// [`blob_key_belongs_to`] with [`BlobKeyPolicy::Strict`]: only a key under
+/// the tenant's own prefix. A node can name any key, so without this a
+/// replace or a cleanup could delete another tenant's file. A refusal is
+/// logged with `deleter` (which path refused); the caller leaves the blob.
+pub fn deletable_blob_key(tenant: &str, key: &str, deleter: &str) -> bool {
+    let ok = blob_key_belongs_to(tenant, key, BlobKeyPolicy::Strict);
+    if !ok {
+        tracing::warn!(
+            tenant = %tenant,
+            deleter = %deleter,
+            key = %key,
+            "refused to delete a blob whose storage key is outside this tenant"
+        );
+    }
+    ok
+}
+
 /// The tenant context package builds write their blobs under:
 /// `{tenant}/{repo}/pkgbuild`, so an artifact key names its repository.
 pub fn artifact_key_namespace(tenant: &str, repo: &str) -> String {
@@ -138,6 +158,24 @@ pub fn is_artifact_key_of(tenant: &str, repo: &str, key: &str) -> bool {
 mod tests {
     use super::*;
     use BlobKeyPolicy::*;
+
+    #[test]
+    fn only_the_tenants_prefixed_keys_are_deletable() {
+        assert!(deletable_blob_key("acme", "acme/2026/01/02/a.rap", "test"));
+        assert!(!deletable_blob_key(
+            "acme",
+            "other/2026/01/02/a.rap",
+            "test"
+        ));
+        assert!(!deletable_blob_key(
+            "acme",
+            "acme-evil/2026/01/02/a.rap",
+            "test"
+        ));
+        // Unprefixed keys are readable, never deletable through a node.
+        assert!(!deletable_blob_key("acme", "2026/01/02/a.rap", "test"));
+        assert!(!deletable_blob_key("acme", "acme/../other/a.rap", "test"));
+    }
 
     #[test]
     fn a_job_reads_only_its_own_tenants_keys() {

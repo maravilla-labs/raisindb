@@ -67,20 +67,13 @@ pub(super) async fn handle_external_upload_direct<S: Storage + TransactionalStor
         // database, 223 superseded packages were 3.4 GB of the 4.9 GB upload
         // directory. Only once its install has finished: an install still
         // pending reads the blob its job was queued with.
-        let replaced_package_blob = if param_node_type == "raisin:Package"
-            && matches!(
-                node.properties.get("installed"),
-                Some(raisin_models::nodes::properties::PropertyValue::Boolean(
-                    true
-                ))
-            ) {
-            node.properties
-                .get(param_prop_path)
-                .and_then(super::resource::stored_key_of)
-                .filter(|old| old != &stored.key)
-        } else {
-            None
-        };
+        let replaced_package_blob = replaced_package_blob(
+            &node,
+            param_node_type,
+            param_prop_path,
+            &stored.key,
+            tenant_id,
+        );
 
         let mut updated_props = node.properties.clone();
         updated_props.insert(param_prop_path.to_string(), resource_value);
@@ -192,4 +185,89 @@ pub(super) async fn handle_external_upload_direct<S: Storage + TransactionalStor
     };
 
     Ok((StatusCode::OK, Json(response)))
+}
+
+/// The `.rap` an upload over an installed package replaces, if it may be
+/// deleted.
+///
+/// Every deploy uploads a fresh blob, and the previous one used to stay on
+/// disk for good (on a local dev database, 223 superseded packages were
+/// 3.4 GB of the 4.9 GB upload directory). Only once its install has
+/// finished: an install still pending reads the blob its job was queued with.
+/// The old key is node content and could name another tenant's file, so it is
+/// deleted only when it is under this tenant's prefix
+/// ([`raisin_core::deletable_blob_key`]).
+fn replaced_package_blob(
+    node: &models::nodes::Node,
+    node_type: &str,
+    prop_path: &str,
+    new_key: &str,
+    tenant_id: &str,
+) -> Option<String> {
+    if node_type != "raisin:Package"
+        || !matches!(
+            node.properties.get("installed"),
+            Some(raisin_models::nodes::properties::PropertyValue::Boolean(
+                true
+            ))
+        )
+    {
+        return None;
+    }
+    node.properties
+        .get(prop_path)
+        .and_then(super::resource::stored_key_of)
+        .filter(|old| old != new_key)
+        .filter(|old| raisin_core::deletable_blob_key(tenant_id, old, "package_upload_replace"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raisin_models::nodes::properties::PropertyValue;
+
+    fn installed_package(old_key: &str) -> models::nodes::Node {
+        let mut node = models::nodes::Node::default();
+        node.properties
+            .insert("installed".to_string(), PropertyValue::Boolean(true));
+        let mut resource = std::collections::HashMap::new();
+        resource.insert(
+            "key".to_string(),
+            PropertyValue::String(old_key.to_string()),
+        );
+        node.properties
+            .insert("resource".to_string(), PropertyValue::Object(resource));
+        node
+    }
+
+    fn replaced(old_key: &str) -> Option<String> {
+        replaced_package_blob(
+            &installed_package(old_key),
+            "raisin:Package",
+            "resource",
+            "acme/2026/02/03/new.rap",
+            "acme",
+        )
+    }
+
+    #[test]
+    fn only_the_tenants_own_replaced_archive_is_deleted() {
+        assert_eq!(
+            replaced("acme/2026/01/02/old.rap").as_deref(),
+            Some("acme/2026/01/02/old.rap")
+        );
+        // A node naming another tenant's (or an unprefixed) blob deletes nothing.
+        assert_eq!(replaced("other/2026/01/02/old.rap"), None);
+        assert_eq!(replaced("2026/01/02/old.rap"), None);
+        // The same key, or a package not yet installed, deletes nothing.
+        assert_eq!(replaced("acme/2026/02/03/new.rap"), None);
+        let mut pending = installed_package("acme/2026/01/02/old.rap");
+        pending
+            .properties
+            .insert("installed".to_string(), PropertyValue::Boolean(false));
+        assert_eq!(
+            replaced_package_blob(&pending, "raisin:Package", "resource", "x", "acme"),
+            None
+        );
+    }
 }

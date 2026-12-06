@@ -155,18 +155,11 @@ impl VirtualMountSyncHandler {
 ///
 /// The key is read back from the node, which is content: an edited node could
 /// name another tenant's blob, and eviction would delete it. Cached mount
-/// content is always stored under the tenant's prefix, so only such a key
-/// (`BlobKeyPolicy::Strict`, the rule for deletes) is deleted; anything else
+/// content is always stored under the tenant's prefix, so the shared delete
+/// rule ([`raisin_core::deletable_blob_key`]) admits exactly it; anything else
 /// is logged and left alone (the node's cache entry is still dropped).
 pub(crate) fn may_delete_cached(tenant: &str, key: &str) -> bool {
-    let ok = raisin_core::blob_key_belongs_to(tenant, key, raisin_core::BlobKeyPolicy::Strict);
-    if !ok {
-        tracing::warn!(
-            tenant = %tenant, storage_key = %key,
-            "virtual mount eviction refused to delete a blob outside this tenant"
-        );
-    }
-    ok
+    raisin_core::deletable_blob_key(tenant, key, "virtual_mount_evict")
 }
 
 /// Select the nodes whose cached bytes have expired.
