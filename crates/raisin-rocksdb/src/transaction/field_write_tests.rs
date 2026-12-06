@@ -587,7 +587,14 @@ async fn an_sql_merge_echoes_a_stored_date_and_empty_list_without_changing_them(
     )
     .await
     .expect("an echo of unchanged values in another representation is not refused");
-    assert_eq!(read(&s).await.properties.get("notes"), Some(&notes));
+    let after = read(&s).await;
+    assert_eq!(after.properties.get("notes"), Some(&notes));
+    // and the echo persisted nothing of its own: the stored representations are kept
+    assert_eq!(after.properties.get("scheduled_at"), Some(&date));
+    assert_eq!(
+        after.properties.get("parts_short"),
+        Some(&PropertyValue::Vector(vec![]))
+    );
 
     // a real change of either is still refused, and nothing of it lands
     let now = read(&s).await;
@@ -619,4 +626,91 @@ async fn an_sql_merge_echoes_a_stored_date_and_empty_list_without_changing_them(
         assert!(denied(r), "{key} = {value:?} must be refused");
         assert_eq!(read(&s).await.properties.get("notes"), Some(&notes));
     }
+}
+
+#[tokio::test]
+async fn equivalence_never_persists_another_representation_of_a_field_the_caller_may_not_change() {
+    let (_dir, s) = storage().await;
+    let date = |v: &str| -> PropertyValue { serde_json::from_value(serde_json::json!(v)).unwrap() };
+    let mut wo = work_order(&["/employees/a"]);
+    wo.properties
+        .insert("scheduled_at".into(), date("2026-12-04T07:00:00Z"));
+    wo.properties
+        .insert("due".into(), date("2026-12-10T12:00:00Z"));
+    wo.properties
+        .insert("planned".into(), PropertyValue::Float(2.0));
+    write(&s, AuthContext::system(), &wo, true).await.unwrap();
+    let stored = read(&s).await;
+    // (an RFC3339 STRING is read back from storage as a Date, so a stored string date cannot be
+    // set up here; rls_filter's tests cover a Date written over a String)
+    assert_eq!(
+        stored.properties.get("planned"),
+        Some(&PropertyValue::Float(2.0))
+    );
+    // `due` is the technician's own field, `scheduled_at` and `planned` are not
+    let tech = user(
+        "tech",
+        &["/employees/a"],
+        vec![crew_read(), crew_update(&["notes", "due"])],
+    );
+
+    // another spelling of the stored instant: accepted, but the STORED Date is what stays
+    let respelled = sql_merge(
+        &stored,
+        &[
+            ("notes", PropertyValue::String("a".into())),
+            (
+                "scheduled_at",
+                PropertyValue::String("2026-12-04T08:00:00+01:00".into()),
+            ),
+            (
+                "due",
+                PropertyValue::String("2026-12-10T13:00:00+01:00".into()),
+            ),
+        ],
+    );
+    write(&s, tech.clone(), &respelled, false).await.unwrap();
+    let got = read(&s).await;
+    assert_eq!(
+        got.properties.get("scheduled_at"),
+        stored.properties.get("scheduled_at"),
+        "type and value kept"
+    );
+    // (storage reads an RFC3339 string back as a Date and a list of floats as a Vector, so the
+    // representation a write persisted is not visible here; which values the transaction puts
+    // back is pinned in rls_filter's tests)
+
+    // a number of another kind (Integer over the stored Float of the same size) is a change:
+    // refused, nothing lands
+    let mut retyped = got.clone();
+    retyped
+        .properties
+        .insert("planned".into(), PropertyValue::Integer(2));
+    retyped
+        .properties
+        .insert("notes".into(), PropertyValue::String("b".into()));
+    assert!(denied(write(&s, tech.clone(), &retyped, false).await));
+    let now = read(&s).await;
+    assert_eq!(
+        now.properties.get("planned"),
+        Some(&PropertyValue::Float(2.0))
+    );
+    assert_eq!(
+        now.properties.get("notes"),
+        Some(&PropertyValue::String("a".into()))
+    );
+
+    // a genuinely different instant of a locked field is refused
+    let moved = sql_merge(
+        &now,
+        &[(
+            "scheduled_at",
+            PropertyValue::String("2026-12-04T09:00:00Z".into()),
+        )],
+    );
+    assert!(denied(write(&s, tech.clone(), &moved, false).await));
+    assert_eq!(
+        read(&s).await.properties.get("scheduled_at"),
+        stored.properties.get("scheduled_at")
+    );
 }

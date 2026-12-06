@@ -108,11 +108,13 @@ pub async fn check_create_permission(
 /// Check CREATE or UPDATE permission via RLS
 ///
 /// For new nodes: checks create permission at the path.
-/// For existing nodes: checks update permission on the existing node.
+/// For existing nodes: checks update permission on the existing node, and puts
+/// the stored value back for every key the write holds in another
+/// representation of the same value that the caller may not change.
 /// Returns Ok(()) if the operation is allowed, or an error if denied.
 pub async fn check_put_permission(
     tx: &RocksDBTransaction,
-    node: &Node,
+    node: &mut Node,
     existing_node: Option<&Node>,
     workspace: &str,
 ) -> Result<()> {
@@ -230,6 +232,31 @@ pub async fn check_put_permission(
                     rls_filter::forbidden_update_fields(existing, &keys, &auth, &scope)
                 };
                 refuse_fields("update", &existing.path, &refused)?;
+                // A key judged unchanged only because it is the stored value in another
+                // representation (rls_filter::same_value) keeps the STORED value when the
+                // caller may not change it: equivalence never persists a new representation
+                // through a field no grant covers.
+                let echoed =
+                    rls_filter::representation_only_keys(&existing.properties, &node.properties);
+                if !echoed.is_empty() {
+                    let locked = if use_graph {
+                        rls_filter::forbidden_update_fields_async(
+                            existing,
+                            &echoed,
+                            &auth,
+                            &scope,
+                            resolver.as_deref(),
+                        )
+                        .await
+                    } else {
+                        rls_filter::forbidden_update_fields(existing, &echoed, &auth, &scope)
+                    };
+                    rls_filter::keep_stored_values(
+                        &existing.properties,
+                        &mut node.properties,
+                        &locked,
+                    );
+                }
             }
             Ok(())
         }

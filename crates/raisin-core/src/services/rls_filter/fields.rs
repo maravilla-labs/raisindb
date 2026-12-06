@@ -86,28 +86,65 @@ pub fn changed_property_keys(
 /// or an empty `Vector` (now an `Array`) "changed" it, and a field-limited
 /// grant refused a write that changed nothing.
 ///
-/// Two values are the same when they are equal; when one is a `Date` and the
-/// other a string naming the same instant (whatever its offset spelling); or
-/// when their JSON renderings read back identically
-/// (`PropertyValue::into_json_round_trip`, the very conversion the SQL path
-/// applies to the stored value). Anything else is a change: another instant,
+/// One-sided on purpose: the STORED value is the reference. The written value
+/// is the same when it equals the stored one; when the stored value is a
+/// `Date` and the written one a string naming that instant; or when it equals
+/// the stored value's JSON round trip (`PropertyValue::into_json_round_trip`,
+/// the very conversion the SQL path applies to the stored value). The written
+/// value is never round-tripped. Anything else is a change: another instant,
 /// another element, `null` in place of a value, a number of another kind, a
-/// string for a number, so no grant is widened.
+/// string for a number, a `Date` written over a stored string.
+///
+/// Equivalence only ever KEEPS what is stored: the write path puts the stored
+/// value back for every key judged the same that the caller may not change
+/// ([`representation_only_keys`]), so another representation is never
+/// persisted through a field the caller has no grant on.
 pub fn same_value(stored: &PropertyValue, written: &PropertyValue) -> bool {
     if stored == written {
         return true;
     }
-    match (stored, written) {
-        (PropertyValue::Date(d), PropertyValue::String(s))
-        | (PropertyValue::String(s), PropertyValue::Date(d)) => {
-            return serde_json::from_value::<StorageTimestamp>(serde_json::Value::String(
-                s.clone(),
-            ))
+    if let (PropertyValue::Date(d), PropertyValue::String(s)) = (stored, written) {
+        return serde_json::from_value::<StorageTimestamp>(serde_json::Value::String(s.clone()))
             .is_ok_and(|t| &t == d);
-        }
-        _ => {}
     }
-    stored.clone().into_json_round_trip() == written.clone().into_json_round_trip()
+    *written == stored.clone().into_json_round_trip()
+}
+
+/// The keys a write holds in another representation than the stored one, the
+/// value unchanged ([`same_value`] but not equal): sorted, without the
+/// [`SERVER_STAMPED_KEYS`]. Not in [`changed_property_keys`]; the write path
+/// restores the stored value of those the caller may not change.
+pub fn representation_only_keys(
+    before: &HashMap<String, PropertyValue>,
+    after: &HashMap<String, PropertyValue>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = after
+        .iter()
+        .filter(|(k, v)| {
+            !server_stamped(k)
+                && before
+                    .get(*k)
+                    .is_some_and(|stored| stored != *v && same_value(stored, v))
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Put the stored value back for `keys` (those of [`representation_only_keys`]
+/// the caller may not change), so the write persists exactly what was stored.
+/// A key missing on either side is left alone.
+pub fn keep_stored_values(
+    stored: &HashMap<String, PropertyValue>,
+    written: &mut HashMap<String, PropertyValue>,
+    keys: &[String],
+) {
+    for key in keys {
+        if let (Some(value), Some(slot)) = (stored.get(key), written.get_mut(key)) {
+            *slot = value.clone();
+        }
+    }
 }
 
 /// The top-level property keys a write of `property_path` may change

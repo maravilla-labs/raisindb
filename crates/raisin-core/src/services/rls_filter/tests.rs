@@ -976,7 +976,18 @@ fn the_same_value_in_another_representation_is_not_a_change() {
     assert_ne!(stored["scheduled_at"], echoed["scheduled_at"]);
     // but nothing changed
     assert!(changed_property_keys(&stored, &echoed).is_empty());
-    assert!(changed_property_keys(&echoed, &stored).is_empty());
+    // and those keys are the ones held in another representation
+    assert_eq!(
+        representation_only_keys(&stored, &echoed),
+        vec!["parts_short", "scheduled_at", "weights"]
+    );
+    assert!(representation_only_keys(&stored, &stored).is_empty());
+    // one-sided: the STORED value is the reference. Writing the typed forms over
+    // the stored round-tripped ones (Date over String, Vector over Array) is a change.
+    assert_eq!(
+        changed_property_keys(&echoed, &stored),
+        vec!["parts_short", "scheduled_at", "weights"]
+    );
     // the stored Date echoed as a string in any spelling of the same instant
     for spelling in [
         "2026-12-04T07:00:00Z",
@@ -993,14 +1004,14 @@ fn the_same_value_in_another_representation_is_not_a_change() {
             "{spelling}"
         );
     }
-    // a String stored, the same instant written as a Date (the node API echo)
+    // a String stored, the same instant written as a Date: a type change, a change
     let as_string = HashMap::from([(
         "at".to_string(),
         PropertyValue::String("2026-12-04T07:00:00Z".to_string()),
     )]);
     let as_date = HashMap::from([("at".to_string(), stored["scheduled_at"].clone())]);
-    assert!(changed_property_keys(&as_string, &as_date).is_empty());
-    // but two STRINGS are compared as text: respelling one is a change
+    assert_eq!(changed_property_keys(&as_string, &as_date), vec!["at"]);
+    // and two STRINGS are compared as text: respelling one is a change
     let respelled = HashMap::from([(
         "at".to_string(),
         PropertyValue::String("2026-12-04T07:00:00+00:00".to_string()),
@@ -1097,4 +1108,56 @@ fn a_field_limited_technician_may_echo_a_stamped_work_order() {
         forbidden_update_fields(&node, &keys, &auth, &make_scope()),
         vec!["scheduled_at"]
     );
+}
+
+#[test]
+fn an_echo_keeps_the_stored_value_of_every_field_the_caller_may_not_change() {
+    // What the transaction does after the field check: the keys held in another
+    // representation that the caller has no grant on get the STORED value back.
+    let auth = technician(&["/employees/a"], vec![field_update(&["notes", "due"])]);
+    let mut node = work_order(&["/employees/a"]);
+    node.properties.extend(stored_bag());
+    let due: PropertyValue =
+        serde_json::from_value(serde_json::json!("2026-12-10T12:00:00Z")).unwrap();
+    node.properties.insert("due".to_string(), due);
+    let mut written = sql_round_trip(&node.properties);
+    // other spellings of the stored instants: of a locked field and of the caller's own
+    written.insert(
+        "scheduled_at".to_string(),
+        PropertyValue::String("2026-12-04T08:00:00+01:00".to_string()),
+    );
+    written.insert(
+        "due".to_string(),
+        PropertyValue::String("2026-12-10T13:00:00+01:00".to_string()),
+    );
+    written.insert("notes".to_string(), PropertyValue::String("x".to_string()));
+
+    let changed = changed_property_keys(&node.properties, &written);
+    assert_eq!(changed, vec!["notes"]);
+    assert!(forbidden_update_fields(&node, &changed, &auth, &make_scope()).is_empty());
+    let echoed = representation_only_keys(&node.properties, &written);
+    assert_eq!(
+        echoed,
+        vec!["due", "parts_short", "scheduled_at", "weights"]
+    );
+    let locked = forbidden_update_fields(&node, &echoed, &auth, &make_scope());
+    assert_eq!(locked, vec!["parts_short", "scheduled_at", "weights"]);
+    keep_stored_values(&node.properties, &mut written, &locked);
+
+    // the locked fields: exactly what was stored, type and value
+    for key in ["parts_short", "scheduled_at", "weights"] {
+        assert_eq!(written[key], node.properties[key], "{key}");
+    }
+    assert!(matches!(written["scheduled_at"], PropertyValue::Date(_)));
+    assert!(matches!(written["parts_short"], PropertyValue::Vector(_)));
+    // the caller's own field keeps what the caller wrote
+    assert_eq!(
+        written["due"],
+        PropertyValue::String("2026-12-10T13:00:00+01:00".to_string())
+    );
+    assert_eq!(written["notes"], PropertyValue::String("x".to_string()));
+    // nothing changed: nothing restored
+    let mut same = node.properties.clone();
+    keep_stored_values(&node.properties, &mut same, &locked);
+    assert_eq!(same, node.properties);
 }

@@ -10,8 +10,9 @@ mod matching;
 
 pub use fields::{
     changed_property_keys, forbidden_create_fields, forbidden_create_fields_async,
-    forbidden_update_fields, forbidden_update_fields_async, property_path_write_keys, same_value,
-    set_property_keys, SERVER_STAMPED_KEYS,
+    forbidden_update_fields, forbidden_update_fields_async, keep_stored_values,
+    property_path_write_keys, representation_only_keys, same_value, set_property_keys,
+    SERVER_STAMPED_KEYS,
 };
 
 use raisin_models::auth::AuthContext;

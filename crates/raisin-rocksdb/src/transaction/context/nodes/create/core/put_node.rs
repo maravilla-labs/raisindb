@@ -156,7 +156,7 @@ pub async fn put_node(tx: &RocksDBTransaction, workspace: &str, node: &Node) -> 
     normalized_node.strip_reserved_properties();
 
     // 4a. Check RLS permission
-    rls::check_put_permission(tx, &normalized_node, existing_node.as_ref(), workspace).await?;
+    rls::check_put_permission(tx, &mut normalized_node, existing_node.as_ref(), workspace).await?;
 
     // The existing node's resolved NodeType, looked up once and reused by
     // both the immutable check (5-immutable, below) and the versionable
