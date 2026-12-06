@@ -22,6 +22,7 @@ mod breaking_changes;
 mod merge;
 mod pending;
 mod resync;
+mod stock_roles;
 
 pub use apply::{apply_nodetype, apply_workspace};
 pub use breaking_changes::{detect_nodetype_breaking_changes, detect_workspace_breaking_changes};
@@ -31,3 +32,4 @@ pub use resync::{
     resync_nodetypes, resync_repository_definitions, resync_workspaces, AutoApplyPolicy,
     ResyncOutcome,
 };
+pub use stock_roles::resync_stock_roles;

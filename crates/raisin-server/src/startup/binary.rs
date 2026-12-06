@@ -222,6 +222,33 @@ pub async fn resync_system_definitions(
                 ),
             }
         }
+
+        // The stock role NODES (created once by the workspace's
+        // initial_structure) follow the definition too; see
+        // `raisin_core::system_updates::resync_stock_roles`.
+        match raisin_core::system_updates::resync_stock_roles(
+            storage.clone(),
+            &system_update_repo,
+            &repo_info.tenant_id,
+            &repo_info.repo_id,
+            &workspaces,
+        )
+        .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(
+                tenant_id = %repo_info.tenant_id,
+                repo_id = %repo_info.repo_id,
+                roles = n,
+                "Built-in roles updated to the engine's definition"
+            ),
+            Err(e) => tracing::warn!(
+                tenant_id = %repo_info.tenant_id,
+                repo_id = %repo_info.repo_id,
+                error = %e,
+                "Built-in role resync failed for repository"
+            ),
+        }
     }
 
     tracing::info!(

@@ -31,6 +31,9 @@ pub enum ResourceType {
     Workspace,
     /// A builtin package
     Package,
+    /// A built-in role node of `raisin:access_control` (its name is the
+    /// role's path). Recorded by the stock-role resync, never pending.
+    StockRole,
 }
 
 impl std::fmt::Display for ResourceType {
@@ -39,6 +42,7 @@ impl std::fmt::Display for ResourceType {
             ResourceType::NodeType => write!(f, "nodetype"),
             ResourceType::Workspace => write!(f, "workspace"),
             ResourceType::Package => write!(f, "package"),
+            ResourceType::StockRole => write!(f, "stock_role"),
         }
     }
 }
@@ -51,6 +55,7 @@ impl std::str::FromStr for ResourceType {
             "nodetype" | "node_type" => Ok(ResourceType::NodeType),
             "workspace" => Ok(ResourceType::Workspace),
             "package" => Ok(ResourceType::Package),
+            "stock_role" => Ok(ResourceType::StockRole),
             _ => Err(format!("Unknown resource type: {}", s)),
         }
     }

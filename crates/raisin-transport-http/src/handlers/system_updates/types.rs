@@ -49,6 +49,7 @@ impl From<PendingUpdatesSummary> for PendingUpdatesResponse {
                         ResourceType::NodeType => "NodeType".to_string(),
                         ResourceType::Workspace => "Workspace".to_string(),
                         ResourceType::Package => "Package".to_string(),
+                        ResourceType::StockRole => "StockRole".to_string(),
                     },
                     name: u.name,
                     is_new: u.old_hash.is_none(),

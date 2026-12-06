@@ -153,6 +153,8 @@ pub async fn apply_updates(
                 )
                 .await?
             }
+            // Stock roles are resynced on boot and never listed as pending.
+            ResourceType::StockRole => false,
         };
         if applied {
             applied_count += 1;

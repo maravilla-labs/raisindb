@@ -275,6 +275,49 @@ impl ExecutionProvider {
 /// touch exactly the rows the caller could touch synchronously. It is **never**
 /// escalated to system. If the identity is missing the engine runs anonymous
 /// (fails closed) rather than over-privileged.
+/// The identity a deferred bulk statement runs under.
+///
+/// The stored context carries no resolved permissions (they are not
+/// serialized), and an RLS context without them matches nothing: the job used
+/// to "succeed" with 0 rows. So a non-system submitter's permissions are
+/// resolved again here, from its user node; when that is impossible (no
+/// identity, an anonymous caller, a scoped key, no user node) the job FAILS
+/// with an error instead of writing nothing. A system submitter runs as
+/// itself. (The SQL engine sends only RLS-bypassing callers to a job; this
+/// keeps an older queued job honest.)
+async fn job_auth<S: Storage>(
+    storage: Arc<S>,
+    tenant_id: &str,
+    repo_id: &str,
+    auth: Option<raisin_models::auth::AuthContext>,
+) -> raisin_error::Result<raisin_models::auth::AuthContext> {
+    let refuse = |why: &str| {
+        raisin_error::Error::Forbidden(format!(
+            "bulk SQL job not run: {why}; run the statement synchronously instead"
+        ))
+    };
+    let Some(auth) = auth else {
+        return Err(refuse("the submitter's identity was not recorded"));
+    };
+    if auth.is_system || auth.resolved_permissions.is_some() {
+        return Ok(auth);
+    }
+    if auth.is_anonymous || auth.scoped_repo.is_some() {
+        return Err(refuse(
+            "the submitter's permissions cannot be resolved again",
+        ));
+    }
+    let Some(user_id) = auth.user_id.clone().filter(|u| !u.is_empty()) else {
+        return Err(refuse("the submitter has no user id"));
+    };
+    // Roles live on `main` of raisin:access_control.
+    let resolved = raisin_core::PermissionService::new(storage)
+        .resolve_for_identity_id(tenant_id, repo_id, "main", &user_id)
+        .await?
+        .ok_or_else(|| refuse("the submitter has no user in this repository"))?;
+    Ok(auth.with_permissions(resolved))
+}
+
 fn create_sql_executor<S>(
     storage: Arc<S>,
     indexing_engine: Option<Arc<raisin_indexer::TantivyIndexingEngine>>,
@@ -309,9 +352,8 @@ where
                         .await?;
 
                 // Run under the submitter's identity (captured at enqueue time)
-                // so RLS matches a synchronous request. Fall back to anonymous —
-                // never system — when the identity is absent.
-                let auth = auth.unwrap_or_else(AuthContext::anonymous);
+                // so RLS matches a synchronous request, never escalated.
+                let auth = job_auth(storage.clone(), &tenant_id, &repo_id, auth).await?;
                 let mut engine = QueryEngine::new(storage.clone(), &tenant_id, &repo_id, &branch)
                     .with_catalog(catalog)
                     .with_auth(auth)

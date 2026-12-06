@@ -58,7 +58,13 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage + 'static>
 
         // 2. Check if async routing is needed
         if let Some(ref registrar) = self.job_registrar {
-            if requires_async(statements.iter().map(|p| &p.analyzed)) {
+            // Only a caller that bypasses RLS goes to a job. A person's (or a
+            // scoped key's) permissions are resolved per request and do not
+            // travel with the job, so their deferred write would match nothing
+            // and report nothing; their bulk statement runs now, under their
+            // own RLS, on the same bulk path the job would have used.
+            let bypasses_rls = self.auth_context.as_ref().is_none_or(|a| a.is_system);
+            if bypasses_rls && requires_async(statements.iter().map(|p| &p.analyzed)) {
                 tracing::debug!("Batch requires async execution (complex WHERE clause detected)");
 
                 let job_id = registrar(sql.to_string(), self.default_actor.clone()).await?;
@@ -226,7 +232,9 @@ fn requires_async<'a>(statements: impl IntoIterator<Item = &'a AnalyzedStatement
                     raisin_sql::analyzer::DmlTableTarget::SchemaTable(_)
                 ) => {}
             AnalyzedStatement::Update(update) => {
-                if matches!(classify_filter(&update.filter), FilterComplexity::Complex) {
+                if matches!(classify_filter(&update.filter), FilterComplexity::Complex)
+                    && !pins_one_node(&update.filter)
+                {
                     tracing::debug!(
                         "Batch requires async: UPDATE with complex WHERE clause detected"
                     );
@@ -234,7 +242,9 @@ fn requires_async<'a>(statements: impl IntoIterator<Item = &'a AnalyzedStatement
                 }
             }
             AnalyzedStatement::Delete(delete) => {
-                if matches!(classify_filter(&delete.filter), FilterComplexity::Complex) {
+                if matches!(classify_filter(&delete.filter), FilterComplexity::Complex)
+                    && !pins_one_node(&delete.filter)
+                {
                     tracing::debug!(
                         "Batch requires async: DELETE with complex WHERE clause detected"
                     );
@@ -245,6 +255,39 @@ fn requires_async<'a>(statements: impl IntoIterator<Item = &'a AnalyzedStatement
         }
     }
     false
+}
+
+/// Does the WHERE clause pin at most one node: an `id = '…'` or `path = '…'`
+/// conjunct at the top level of an AND chain (`WHERE path = $1 AND
+/// node_type = 'X'`)? Such a statement touches one node however complex the
+/// rest of the filter is, so it never needs a background job.
+fn pins_one_node(filter: &Option<raisin_sql::analyzer::TypedExpr>) -> bool {
+    use raisin_sql::analyzer::{BinaryOperator, Expr, Literal};
+    fn pins(e: &raisin_sql::analyzer::TypedExpr) -> bool {
+        match &e.expr {
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } => pins(left) || pins(right),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } => {
+                let key = |c: &raisin_sql::analyzer::TypedExpr| matches!(&c.expr, Expr::Column { column, .. } if column == "id" || column == "path");
+                let lit = |v: &raisin_sql::analyzer::TypedExpr| {
+                    matches!(
+                        &v.expr,
+                        Expr::Literal(Literal::Text(_)) | Expr::Literal(Literal::Path(_))
+                    )
+                };
+                (key(left) && lit(right)) || (key(right) && lit(left))
+            }
+            _ => false,
+        }
+    }
+    filter.as_ref().is_some_and(pins)
 }
 
 /// Helper to get a descriptive name for a statement type

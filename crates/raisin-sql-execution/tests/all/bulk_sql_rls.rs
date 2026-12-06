@@ -106,9 +106,9 @@ async fn status(
     None
 }
 
-#[tokio::test]
-async fn bulk_update_enforces_rls_for_restricted_user() {
-    let (storage, _td) = create_test_storage().await;
+/// The workspace, the node type and two items (alice's, bob's), written as system.
+async fn seeded() -> (Arc<raisin_rocksdb::RocksDBStorage>, TempDir) {
+    let (storage, td) = create_test_storage().await;
     storage
         .workspaces()
         .put(
@@ -146,6 +146,13 @@ async fn bulk_update_enforces_rls_for_restricted_user() {
     )
     .await;
 
+    (storage, td)
+}
+
+#[tokio::test]
+async fn bulk_update_enforces_rls_for_restricted_user() {
+    let (storage, _td) = seeded().await;
+    let admin = engine(&storage, AuthContext::system());
     // Restricted user "alice": owner-scoped read/update only.
     let alice = engine(&storage, owner_scoped_user("alice"));
 
@@ -191,4 +198,116 @@ async fn bulk_update_enforces_rls_for_restricted_user() {
         Some("updated-by-bob"),
         "bob (the owner) must be able to update his own row via the same statement"
     );
+}
+
+/// An engine whose async bulk routing is live: the registrar counts the
+/// statements it was handed (and runs none of them).
+fn routed_engine(
+    storage: &Arc<raisin_rocksdb::RocksDBStorage>,
+    auth: AuthContext,
+    jobs: Arc<std::sync::atomic::AtomicUsize>,
+) -> QueryEngine<raisin_rocksdb::RocksDBStorage> {
+    let registrar: raisin_sql_execution::JobRegistrarCallback =
+        Arc::new(move |_sql: String, _actor: String| {
+            jobs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok("job-1".to_string()) })
+        });
+    engine(storage, auth).with_job_registrar(registrar)
+}
+
+async fn exec_params(
+    engine: &QueryEngine<raisin_rocksdb::RocksDBStorage>,
+    sql: &str,
+    params: &[serde_json::Value],
+) {
+    let mut stream = engine
+        .execute_batch_with_params(sql, params, &raisin_sql::format_param_value)
+        .await
+        .unwrap_or_else(|e| panic!("SQL failed [{sql}]: {e}"));
+    while let Some(row) = stream.next().await {
+        row.unwrap_or_else(|e| panic!("row error [{sql}]: {e}"));
+    }
+}
+
+/// `markAsRead` in the SDK: `UPDATE … WHERE path = $1 AND node_type = '…'`. It
+/// went to a background job that, for a person's token, never wrote anything.
+/// Pinned to one path, it runs now, under the caller's RLS — as does the plain
+/// `WHERE path = $1` form.
+#[tokio::test]
+async fn a_pinned_update_by_an_rls_caller_applies_at_once() {
+    let (storage, _td) = seeded().await;
+    let admin = engine(&storage, AuthContext::system());
+    let jobs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let alice = routed_engine(&storage, owner_scoped_user("alice"), jobs.clone());
+
+    exec_params(
+        &alice,
+        "UPDATE items SET properties = properties || '{\"status\":\"read-typed\"}'::jsonb \
+         WHERE path = $1 AND node_type = 'test:Item'",
+        &[serde_json::json!("/alice-item")],
+    )
+    .await;
+    assert_eq!(
+        status(&admin, "/alice-item").await.as_deref(),
+        Some("read-typed")
+    );
+
+    exec_params(
+        &alice,
+        "UPDATE items SET properties = properties || '{\"status\":\"read-plain\"}'::jsonb \
+         WHERE path = $1",
+        &[serde_json::json!("/alice-item")],
+    )
+    .await;
+    assert_eq!(
+        status(&admin, "/alice-item").await.as_deref(),
+        Some("read-plain")
+    );
+
+    // A filter that pins nothing, from an RLS caller: also now, also RLS-bound.
+    exec_params(
+        &alice,
+        "UPDATE items SET properties = properties || '{\"status\":\"swept\"}'::jsonb \
+         WHERE node_type = 'test:Item'",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        status(&admin, "/alice-item").await.as_deref(),
+        Some("swept")
+    );
+    assert_eq!(
+        status(&admin, "/bob-item").await.as_deref(),
+        Some("active"),
+        "RLS still holds on the synchronous bulk path"
+    );
+
+    // The pinned form never needs a job, even for a caller that bypasses RLS.
+    let system = routed_engine(&storage, AuthContext::system(), jobs.clone());
+    exec_params(
+        &system,
+        "UPDATE items SET properties = properties || '{\"status\":\"by-system\"}'::jsonb \
+         WHERE path = $1 AND node_type = 'test:Item'",
+        &[serde_json::json!("/bob-item")],
+    )
+    .await;
+    assert_eq!(
+        status(&admin, "/bob-item").await.as_deref(),
+        Some("by-system")
+    );
+    assert_eq!(
+        jobs.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing above was deferred"
+    );
+
+    // A wide statement from a system caller still goes to a job.
+    exec_params(
+        &system,
+        "UPDATE items SET properties = properties || '{\"status\":\"later\"}'::jsonb \
+         WHERE node_type = 'test:Item'",
+        &[],
+    )
+    .await;
+    assert_eq!(jobs.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

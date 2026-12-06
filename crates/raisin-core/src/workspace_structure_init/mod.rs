@@ -12,7 +12,7 @@ use raisin_storage::{scope::RepoScope, transactional::TransactionalStorage, Work
 use std::collections::HashMap;
 use std::sync::Arc;
 
-fn convert_properties(
+pub(crate) fn convert_properties(
     properties: Option<&HashMap<String, serde_json::Value>>,
 ) -> HashMap<String, models::nodes::properties::PropertyValue> {
     properties
