@@ -555,6 +555,7 @@ mod conformance_tests {
                 workspaces: vec!["stories".into()],
                 operations: Vec::new(),
                 resources: true,
+                exclude_node_types: Vec::new(),
             },
             custom_tools: Vec::new(),
             ui_resources: Vec::new(),

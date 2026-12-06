@@ -383,7 +383,8 @@ async fn dispatch(
     let resources = NodeResourceProvider::new(backend)
         .with_events(events)
         .with_asset_reader(assets.clone())
-        .with_exposed_workspaces(descriptor.data_policy.workspaces.clone());
+        .with_exposed_workspaces(descriptor.data_policy.workspaces.clone())
+        .with_hidden_types(descriptor.data_policy.exclude_node_types.clone());
 
     let dispatcher = Dispatcher::new(descriptor, registry)
         .with_resources(resources)

@@ -49,6 +49,7 @@ pub struct NodeResourceProvider {
     events: Option<SharedEventSource>,
     assets: Option<SharedAssetReader>,
     exposed_workspaces: Vec<String>,
+    hidden_types: Vec<String>,
 }
 
 impl NodeResourceProvider {
@@ -59,7 +60,16 @@ impl NodeResourceProvider {
             events: None,
             assets: None,
             exposed_workspaces: Vec::new(),
+            hidden_types: Vec::new(),
         }
+    }
+
+    /// Node types never served as resources (the data policy's
+    /// `exclude_node_types`): a read answers "not found", a listing leaves
+    /// them out, and no change notification names one.
+    pub fn with_hidden_types(mut self, types: Vec<String>) -> Self {
+        self.hidden_types = types;
+        self
     }
 
     /// The workspaces this server exposes as resources — the server
@@ -151,6 +161,10 @@ impl NodeResourceProvider {
                 .backend
                 .node_get_children(&workspace, "/", CHILDREN_PAGE_LIMIT)
                 .await?;
+            let children: Vec<Value> = children
+                .into_iter()
+                .filter(|n| !crate::data_tools::is_hidden(&self.hidden_types, n))
+                .collect();
             let listing = serde_json::json!({
                 "workspace": workspace,
                 "path": "/",
@@ -165,8 +179,9 @@ impl NodeResourceProvider {
         }
 
         let node: Option<Value> = self.backend.node_get(&workspace, &path).await?;
-        let value =
-            node.ok_or_else(|| McpError::not_found(format!("resource not found: {uri}")))?;
+        let value = node
+            .filter(|n| !crate::data_tools::is_hidden(&self.hidden_types, n))
+            .ok_or_else(|| McpError::not_found(format!("resource not found: {uri}")))?;
 
         Ok(ResourceContents {
             uri: uri.to_string(),
@@ -197,10 +212,18 @@ impl NodeResourceProvider {
 
         let branch = identity.branch.clone();
         let prefix = normalize_prefix(&path);
+        let hidden = self.hidden_types.clone();
         let stream = events.subscribe(identity);
 
         Ok(stream.filter_map(move |change: NodeChange| {
-            let matched = change.workspace == workspace
+            // a change to a hidden node is not announced (its path is not shown either)
+            let shown = hidden.is_empty()
+                || change
+                    .node_type
+                    .as_deref()
+                    .is_some_and(|t| !hidden.iter().any(|h| h == t));
+            let matched = shown
+                && change.workspace == workspace
                 && change.branch == branch
                 && change_path_matches(&change, &prefix);
             let notification = matched.then(|| ResourceUpdatedNotification {

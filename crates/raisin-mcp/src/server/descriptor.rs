@@ -152,7 +152,7 @@ impl McpServerDescriptor {
     }
 }
 
-/// Read the `data` object (`{ workspaces, operations, resources }`).
+/// Read the `data` object (`{ workspaces, operations, resources, exclude_node_types }`).
 fn parse_data_policy(node_name: &str, props: &Value) -> Result<DataPolicy> {
     // Accept either a nested `data` object or top-level discrete keys.
     let policy = props.get("data").cloned().unwrap_or_else(|| props.clone());
@@ -173,11 +173,13 @@ fn parse_data_policy(node_name: &str, props: &Value) -> Result<DataPolicy> {
     }
 
     let resources = bool_prop(&policy, "resources").unwrap_or(false);
+    let exclude_node_types = str_array_prop(&policy, "exclude_node_types");
 
     Ok(DataPolicy {
         workspaces,
         operations,
         resources,
+        exclude_node_types,
     })
 }
 

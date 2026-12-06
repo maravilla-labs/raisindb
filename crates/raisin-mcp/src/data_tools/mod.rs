@@ -35,6 +35,7 @@ use crate::server::{DataOperation, DataPolicy};
 use crate::services::SharedSearchProvider;
 
 pub use function::FunctionTool;
+pub(crate) use nodes::is_hidden;
 pub use nodes::{
     CreateNodeTool, DeleteNodeTool, GetNodeTool, ListChildrenTool, ListWorkspacesTool,
     MoveNodeTool, QueryNodesTool, ReorderNodeTool, UpdateNodeTool,
@@ -59,6 +60,8 @@ pub fn build_data_tools(
     // Shared, immutable set of workspaces the caller may target via a tool's
     // optional `workspace` argument (defaults to the active workspace).
     let allowed: Arc<Vec<String>> = Arc::new(workspaces.clone());
+    // Node types no data tool shows or touches (see `DataPolicy::exclude_node_types`).
+    let hidden: Arc<Vec<String>> = Arc::new(policy.exclude_node_types.clone());
 
     for op in DataOperation::ALL {
         if !policy.allows(op) {
@@ -66,57 +69,60 @@ pub fn build_data_tools(
         }
         match op {
             DataOperation::QueryNodes => {
-                tools.push(Arc::new(QueryNodesTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    QueryNodesTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::GetNode => {
-                tools.push(Arc::new(GetNodeTool::new(backend.clone(), allowed.clone())));
+                tools.push(Arc::new(
+                    GetNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::SearchNodes => {
                 if let Some(search) = &search {
-                    tools.push(Arc::new(SearchNodesTool::new(
-                        search.clone(),
-                        allowed.clone(),
-                    )));
+                    tools.push(Arc::new(
+                        SearchNodesTool::new(search.clone(), allowed.clone())
+                            .with_hidden_types(hidden.clone()),
+                    ));
                 }
             }
             DataOperation::CreateNode => {
-                tools.push(Arc::new(CreateNodeTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    CreateNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::UpdateNode => {
-                tools.push(Arc::new(UpdateNodeTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    UpdateNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::DeleteNode => {
-                tools.push(Arc::new(DeleteNodeTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    DeleteNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::MoveNode => {
-                tools.push(Arc::new(MoveNodeTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    MoveNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::ReorderNode => {
-                tools.push(Arc::new(ReorderNodeTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    ReorderNodeTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::ListChildren => {
-                tools.push(Arc::new(ListChildrenTool::new(
-                    backend.clone(),
-                    allowed.clone(),
-                )));
+                tools.push(Arc::new(
+                    ListChildrenTool::new(backend.clone(), allowed.clone())
+                        .with_hidden_types(hidden.clone()),
+                ));
             }
             DataOperation::ListWorkspaces => {
                 tools.push(Arc::new(ListWorkspacesTool::new(workspaces.clone())));

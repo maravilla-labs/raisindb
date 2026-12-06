@@ -44,6 +44,7 @@ fn descriptor_with(
             workspaces: vec!["content".to_string()],
             operations,
             resources: false,
+            exclude_node_types: Vec::new(),
         },
         custom_tools,
         ui_resources: Vec::new(),

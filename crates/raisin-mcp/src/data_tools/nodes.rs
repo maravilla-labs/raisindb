@@ -61,16 +61,96 @@ pub(crate) fn resolve_workspace<'a>(
     }
 }
 
+/// Node types a server's raw tools never show or touch: the data policy's
+/// `exclude_node_types`. A node of such a type does not exist as far as these
+/// tools are concerned (reads answer "not found", lists leave it out, writes
+/// are refused as "not found"). The typed tools of the server are the only way
+/// to it: they decide what of it may be shown (counts instead of people).
+pub(crate) type HiddenTypes = Arc<Vec<String>>;
+
+/// The node type of a node or row as the backend returns it.
+pub(crate) fn node_type_of(node: &Value) -> Option<&str> {
+    node.get("node_type")
+        .or_else(|| node.get("nodeType"))
+        .and_then(Value::as_str)
+}
+
+/// Whether `node` is of a hidden type. With types hidden, a node whose type
+/// cannot be read counts as hidden: unknown is never shown.
+pub(crate) fn is_hidden(hidden: &[String], node: &Value) -> bool {
+    if hidden.is_empty() {
+        return false;
+    }
+    match node_type_of(node) {
+        Some(t) => hidden.iter().any(|h| h == t),
+        None => true,
+    }
+}
+
+/// A list of nodes (a bare array, or an object carrying `rows`) without the
+/// hidden ones.
+pub(crate) fn without_hidden(hidden: &[String], value: Value) -> Value {
+    if hidden.is_empty() {
+        return value;
+    }
+    match value {
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .filter(|n| !is_hidden(hidden, n))
+                .collect(),
+        ),
+        Value::Object(mut map) => {
+            if let Some(Value::Array(rows)) = map.remove("rows") {
+                let kept: Vec<Value> = rows.into_iter().filter(|n| !is_hidden(hidden, n)).collect();
+                map.insert("rows".into(), Value::Array(kept));
+            }
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
+/// Refuse a write on `path` when the node there is of a hidden type, with the
+/// same answer a missing node gets (the tool must not confirm it exists).
+pub(crate) async fn refuse_hidden(
+    backend: &DataBackend,
+    hidden: &[String],
+    workspace: &str,
+    path: &str,
+) -> Result<()> {
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    match backend.node_get(workspace, path).await? {
+        Some(node) if is_hidden(hidden, &node) => {
+            Err(McpError::not_found(format!("node not found: {path}")))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `get_node` — fetch a single node by path within a workspace.
 pub struct GetNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl GetNodeTool {
     /// Wrap a data backend as the `get_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -99,8 +179,8 @@ impl Tool for GetNodeTool {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
         match self.backend.node_get(&workspace, path).await? {
-            Some(node) => Ok(node),
-            None => Err(McpError::not_found(format!("node not found: {path}"))),
+            Some(node) if !is_hidden(&self.hidden, &node) => Ok(node),
+            _ => Err(McpError::not_found(format!("node not found: {path}"))),
         }
     }
 }
@@ -109,12 +189,23 @@ impl Tool for GetNodeTool {
 pub struct QueryNodesTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl QueryNodesTool {
     /// Wrap a data backend as the `query_nodes` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -153,8 +244,19 @@ impl Tool for QueryNodesTool {
         let mut params: Vec<Value> = Vec::new();
 
         if let Some(node_type) = args.get("node_type").and_then(Value::as_str) {
+            if self.hidden.iter().any(|h| h == node_type) {
+                return Ok(json!([]));
+            }
             params.push(json!(node_type));
             clauses.push(format!("node_type = ${}", params.len()));
+        }
+        if !self.hidden.is_empty() {
+            let mut marks = Vec::with_capacity(self.hidden.len());
+            for h in self.hidden.iter() {
+                params.push(json!(h));
+                marks.push(format!("${}", params.len()));
+            }
+            clauses.push(format!("node_type NOT IN ({})", marks.join(", ")));
         }
         if let Some(parent) = args.get("parent_path").and_then(Value::as_str) {
             params.push(json!(parent));
@@ -170,7 +272,7 @@ impl Tool for QueryNodesTool {
         let sql = format!("SELECT * FROM {table}{where_sql} LIMIT {limit}");
 
         let rows = self.backend.sql_query(&sql, params).await?;
-        Ok(rows)
+        Ok(without_hidden(&self.hidden, rows))
     }
 }
 
@@ -178,12 +280,23 @@ impl Tool for QueryNodesTool {
 pub struct CreateNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl CreateNodeTool {
     /// Wrap a data backend as the `create_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -216,6 +329,11 @@ impl Tool for CreateNodeTool {
         let parent_path = require_str(&args, "parent_path")?;
         let name = require_str(&args, "name")?;
         let node_type = require_str(&args, "node_type")?;
+        if self.hidden.iter().any(|h| h == node_type) {
+            return Err(McpError::invalid_params(format!(
+                "node type `{node_type}` is not available through this MCP server's data tools"
+            )));
+        }
         let properties = args
             .get("properties")
             .cloned()
@@ -238,12 +356,23 @@ impl Tool for CreateNodeTool {
 pub struct UpdateNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl UpdateNodeTool {
     /// Wrap a data backend as the `update_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -280,6 +409,7 @@ impl Tool for UpdateNodeTool {
                 McpError::invalid_params("missing required object field `properties`")
             })?;
 
+        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
         let data = json!({ "properties": properties });
         let updated = self.backend.node_update(&workspace, path, data).await?;
         Ok(updated)
@@ -290,12 +420,23 @@ impl Tool for UpdateNodeTool {
 pub struct DeleteNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl DeleteNodeTool {
     /// Wrap a data backend as the `delete_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -323,6 +464,7 @@ impl Tool for DeleteNodeTool {
     async fn call(&self, identity: &McpIdentity, args: Value) -> Result<Value> {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
+        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
         self.backend.node_delete(&workspace, path).await?;
         Ok(json!({ "deleted": true, "path": path }))
     }
@@ -336,12 +478,23 @@ impl Tool for DeleteNodeTool {
 pub struct MoveNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl MoveNodeTool {
     /// Wrap a data backend as the `move_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -373,6 +526,7 @@ impl Tool for MoveNodeTool {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
         let new_parent_path = require_str(&args, "new_parent_path")?;
+        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
         let moved = self
             .backend
             .node_move(&workspace, path, new_parent_path)
@@ -390,12 +544,23 @@ impl Tool for MoveNodeTool {
 pub struct ReorderNodeTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl ReorderNodeTool {
     /// Wrap a data backend as the `reorder_node` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -435,6 +600,8 @@ impl Tool for ReorderNodeTool {
         let before = args.get("before").and_then(Value::as_str);
         let after = args.get("after").and_then(Value::as_str);
         let position = args.get("position").and_then(Value::as_u64);
+        let child = format!("{}/{name}", parent_path.trim_end_matches('/'));
+        refuse_hidden(&self.backend, &self.hidden, &workspace, &child).await?;
 
         match (before, after, position) {
             (Some(_), Some(_), _) => Err(McpError::invalid_params(
@@ -479,12 +646,23 @@ impl Tool for ReorderNodeTool {
 pub struct ListChildrenTool {
     backend: DataBackend,
     allowed: AllowedWorkspaces,
+    hidden: HiddenTypes,
 }
 
 impl ListChildrenTool {
     /// Wrap a data backend as the `list_children` tool.
     pub fn new(backend: DataBackend, allowed: AllowedWorkspaces) -> Self {
-        Self { backend, allowed }
+        Self {
+            backend,
+            allowed,
+            hidden: HiddenTypes::default(),
+        }
+    }
+
+    /// Node types this tool never shows or touches (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -519,6 +697,10 @@ impl Tool for ListChildrenTool {
             .backend
             .node_get_children(&workspace, parent_path, limit)
             .await?;
+        let children: Vec<Value> = children
+            .into_iter()
+            .filter(|n| !is_hidden(&self.hidden, n))
+            .collect();
         Ok(json!({ "parent_path": parent_path, "count": children.len(), "children": children }))
     }
 }
@@ -558,4 +740,133 @@ fn require_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| McpError::invalid_params(format!("missing required string field `{key}`")))
+}
+
+#[cfg(test)]
+mod hidden_type_tests {
+    use super::*;
+    use raisin_functions::api::MockFunctionApi;
+
+    // The mock answers every node as a `raisin:Page`; hiding that type stands for
+    // hiding a Q&A question or a poll answer in a real store.
+    const PAGE: &str = "raisin:Page";
+
+    fn hidden(types: &[&str]) -> HiddenTypes {
+        Arc::new(types.iter().map(|t| t.to_string()).collect())
+    }
+
+    fn me() -> McpIdentity {
+        McpIdentity::new("alice", "repo")
+    }
+
+    fn allowed() -> AllowedWorkspaces {
+        Arc::new(vec!["events".to_string()])
+    }
+
+    #[tokio::test]
+    async fn a_hidden_node_reads_as_missing_and_a_shown_one_reads() {
+        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
+        let args = json!({ "path": "/e/qa/q1", "workspace": "events" });
+        let shown = GetNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(hidden(&["studio:QAQuestion"]));
+        assert_eq!(
+            shown.call(&me(), args.clone()).await.unwrap()["node_type"],
+            PAGE
+        );
+        let hid = GetNodeTool::new(api, allowed()).with_hidden_types(hidden(&[PAGE]));
+        let err = hid.call(&me(), args).await.unwrap_err().to_string();
+        assert!(err.contains("node not found: /e/qa/q1"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn writes_on_a_hidden_node_are_refused_like_a_missing_one() {
+        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
+        let h = hidden(&[PAGE]);
+        let path = json!({ "path": "/e/qa/q1", "workspace": "events" });
+        let e = DeleteNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h.clone())
+            .call(&me(), path.clone())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("node not found"), "{e}");
+        let upd = json!({ "path": "/e/qa/q1", "workspace": "events", "properties": { "author_name": "x" } });
+        assert!(UpdateNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h.clone())
+            .call(&me(), upd)
+            .await
+            .is_err());
+        let mv = json!({ "path": "/e/qa/q1", "new_parent_path": "/x", "workspace": "events" });
+        assert!(MoveNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h.clone())
+            .call(&me(), mv)
+            .await
+            .is_err());
+        let ro =
+            json!({ "parent_path": "/e/qa", "name": "q1", "position": 0, "workspace": "events" });
+        assert!(ReorderNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h.clone())
+            .call(&me(), ro)
+            .await
+            .is_err());
+        let cr = json!({ "parent_path": "/e/qa", "name": "q2", "node_type": PAGE, "workspace": "events" });
+        assert!(CreateNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h)
+            .call(&me(), cr)
+            .await
+            .is_err());
+        // nothing hidden: the same delete goes through
+        assert!(DeleteNodeTool::new(api, allowed())
+            .call(&me(), path)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn lists_and_queries_leave_hidden_types_out() {
+        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
+        let kids = ListChildrenTool::new(api.clone(), allowed()).with_hidden_types(hidden(&[PAGE]));
+        let r = kids
+            .call(&me(), json!({ "parent_path": "/e", "workspace": "events" }))
+            .await
+            .unwrap();
+        assert_eq!(r["count"], 0);
+
+        let mock = Arc::new(MockFunctionApi::new(json!({})).with_sql_responder(|_, _| {
+            Ok(json!([{ "path": "/a", "node_type": "studio:Event" }, { "path": "/a/qa/q1", "node_type": "studio:QAQuestion" }]))
+        }));
+        let api: DataBackend = mock.clone();
+        let q = QueryNodesTool::new(api, allowed())
+            .with_hidden_types(hidden(&["studio:QAQuestion", "studio:PollResponse"]));
+        let rows = q
+            .call(&me(), json!({ "workspace": "events" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            json!([{ "path": "/a", "node_type": "studio:Event" }]),
+            "a row of a hidden type is dropped"
+        );
+        let sent = mock.sql_queries();
+        assert!(
+            sent[0]["sql"]
+                .as_str()
+                .unwrap()
+                .contains("node_type NOT IN ($1, $2)"),
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent[0]["params"],
+            json!(["studio:QAQuestion", "studio:PollResponse"])
+        );
+        // asking for a hidden type by name: nothing, and no statement
+        let none = q
+            .call(
+                &me(),
+                json!({ "workspace": "events", "node_type": "studio:PollResponse" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(none, json!([]));
+        assert_eq!(mock.sql_queries().len(), 1);
+    }
 }

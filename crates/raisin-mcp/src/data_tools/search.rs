@@ -34,12 +34,23 @@ const MAX_LIMIT: usize = 200;
 pub struct SearchNodesTool {
     search: SharedSearchProvider,
     allowed: AllowedWorkspaces,
+    hidden: super::nodes::HiddenTypes,
 }
 
 impl SearchNodesTool {
     /// Wrap a search provider as the `search_nodes` tool.
     pub fn new(search: SharedSearchProvider, allowed: AllowedWorkspaces) -> Self {
-        Self { search, allowed }
+        Self {
+            search,
+            allowed,
+            hidden: Default::default(),
+        }
+    }
+
+    /// Node types this tool never shows (the policy's `exclude_node_types`).
+    pub fn with_hidden_types(mut self, hidden: super::nodes::HiddenTypes) -> Self {
+        self.hidden = hidden;
+        self
     }
 }
 
@@ -120,7 +131,20 @@ impl Tool for SearchNodesTool {
             granularity,
         };
 
-        let hits = self.search.search(identity, query).await?;
+        if let Some(t) = &query.node_type {
+            if self.hidden.iter().any(|h| h == t) {
+                return Ok(json!({ "hits": [] }));
+            }
+        }
+        let mut hits = self.search.search(identity, query).await?;
+        if !self.hidden.is_empty() {
+            // unknown type with types hidden: left out (never shown by default)
+            hits.retain(|h| {
+                h.node_type
+                    .as_deref()
+                    .is_some_and(|t| !self.hidden.iter().any(|x| x == t))
+            });
+        }
         Ok(json!({ "hits": hits }))
     }
 }

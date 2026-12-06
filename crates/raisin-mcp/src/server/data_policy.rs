@@ -101,6 +101,13 @@ pub struct DataPolicy {
     /// Whether `raisin://` resources are exposed for the workspaces above.
     #[serde(default)]
     pub resources: bool,
+    /// Node types the data tools and resources never show or touch, in any of
+    /// the workspaces above: reads answer "not found", lists and searches leave
+    /// them out, writes are refused. For records that hold people's data a
+    /// server's typed tools summarise instead (a Q&A question's author, a poll
+    /// answer), in a workspace that is otherwise exposed. Empty = none.
+    #[serde(default)]
+    pub exclude_node_types: Vec<String>,
 }
 
 impl DataPolicy {
