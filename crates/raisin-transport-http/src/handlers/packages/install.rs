@@ -287,6 +287,10 @@ pub(super) async fn dry_run_impl(
             _ => None,
         })
         .ok_or_else(|| ApiError::validation_failed("Resource has no key"))?;
+    // The key is node content: one outside this tenant is no archive.
+    if !raisin_core::readable_blob_key(tenant_id, &resource_key, "package_dry_run") {
+        return Err(ApiError::validation_failed("Resource has no key"));
+    }
 
     let zip_data = state.bin.get(&resource_key).await.map_err(|e| {
         ApiError::storage_error(format!("Failed to retrieve package binary: {}", e))

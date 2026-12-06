@@ -110,7 +110,10 @@ pub(crate) async fn get_property(
                     .and_then(|v| match v {
                         PropertyValue::String(s) => Some(s.clone()),
                         _ => None,
-                    });
+                    })
+                    // Node content: a key outside this tenant is never read;
+                    // the property falls through to its JSON form.
+                    .filter(|key| raisin_core::readable_blob_key(tenant_id, key, "get_property"));
 
                 if let Some(key) = storage_key {
                     // Fetch from binary storage
@@ -253,6 +256,12 @@ pub(crate) async fn handle_file_download(
                     _ => None,
                 })
                 .ok_or_else(|| ApiError::not_found("Resource has no storage_key in metadata"))?;
+            // Node content: a key outside this tenant answers as missing.
+            if !raisin_core::readable_blob_key(tenant_id, &storage_key, "file_download") {
+                return Err(ApiError::not_found(
+                    "Resource has no storage_key in metadata",
+                ));
+            }
 
             // Fetch from binary storage
             let bytes = state.bin.get(&storage_key).await.map_err(|e| {

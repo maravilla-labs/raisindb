@@ -131,7 +131,11 @@ impl VirtualMountSyncHandler {
         tx.upsert_node(&scope.workspace, &node).await?;
         tx.commit().await?;
 
-        if let Some(delete) = &self.binary_delete {
+        if let Some(delete) = self
+            .binary_delete
+            .as_ref()
+            .filter(|_| may_delete_cached(&scope.tenant, &storage_key))
+        {
             if let Err(e) = delete(storage_key.clone()).await {
                 // Orphaned object. Logged rather than raised: the cache entry is
                 // already gone from the node, so the node is correct and only
@@ -145,6 +149,24 @@ impl VirtualMountSyncHandler {
 
         Ok(true)
     }
+}
+
+/// May eviction delete the cached object at `key` for `tenant`?
+///
+/// The key is read back from the node, which is content: an edited node could
+/// name another tenant's blob, and eviction would delete it. Cached mount
+/// content is always stored under the tenant's prefix, so only such a key
+/// (`BlobKeyPolicy::Strict`, the rule for deletes) is deleted; anything else
+/// is logged and left alone (the node's cache entry is still dropped).
+pub(crate) fn may_delete_cached(tenant: &str, key: &str) -> bool {
+    let ok = raisin_core::blob_key_belongs_to(tenant, key, raisin_core::BlobKeyPolicy::Strict);
+    if !ok {
+        tracing::warn!(
+            tenant = %tenant, storage_key = %key,
+            "virtual mount eviction refused to delete a blob outside this tenant"
+        );
+    }
+    ok
 }
 
 /// Select the nodes whose cached bytes have expired.
@@ -199,6 +221,15 @@ pub fn strip_cached_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_deletes_only_the_tenants_own_cached_object() {
+        assert!(may_delete_cached("acme", "acme/2026/01/02/f.pdf"));
+        // Delete is strict: not another tenant's, not an unprefixed key.
+        assert!(!may_delete_cached("acme", "other/2026/01/02/f.pdf"));
+        assert!(!may_delete_cached("acme", "2026/01/02/f.pdf"));
+        assert!(!may_delete_cached("acme", "../acme/f.pdf"));
+    }
     use std::collections::HashMap;
 
     #[test]

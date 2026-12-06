@@ -87,15 +87,7 @@ impl HttpAssetReader {
             }
         };
 
-        let storage_key = resource
-            .metadata
-            .as_ref()
-            .and_then(|m| m.get("storage_key"))
-            .and_then(|v| match v {
-                PropertyValue::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| McpError::not_found(format!("asset at `{path}` has no storage_key")))?;
+        let storage_key = asset_storage_key(resource, &self.tenant_id, path)?;
 
         let bytes =
             self.state.bin.get(&storage_key).await.map_err(|e| {
@@ -115,6 +107,28 @@ impl HttpAssetReader {
     }
 }
 
+/// The storage key of an asset's `file` resource, when `tenant` may read it.
+///
+/// The key is node content and could name another tenant's blob; such a key
+/// is refused (and logged by [`raisin_core::readable_blob_key`]) and answers
+/// exactly like a missing key, so the tool learns nothing about the blob.
+fn asset_storage_key(
+    resource: &raisin_models::nodes::properties::value::Resource,
+    tenant: &str,
+    path: &str,
+) -> raisin_mcp::Result<String> {
+    resource
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get("storage_key"))
+        .and_then(|v| match v {
+            PropertyValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+        .filter(|key| raisin_core::readable_blob_key(tenant, key, "mcp_assets"))
+        .ok_or_else(|| McpError::not_found(format!("asset at `{path}` has no storage_key")))
+}
+
 impl AssetReader for HttpAssetReader {
     fn read_asset<'a>(
         &'a self,
@@ -123,5 +137,50 @@ impl AssetReader for HttpAssetReader {
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = raisin_mcp::Result<AssetBytes>> + Send + 'a>> {
         Box::pin(self.run(identity, workspace, path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raisin_models::nodes::properties::value::Resource;
+
+    fn file_naming(key: &str) -> Resource {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert(
+            "storage_key".to_string(),
+            PropertyValue::String(key.to_string()),
+        );
+        Resource {
+            uuid: "r".into(),
+            name: None,
+            size: None,
+            mime_type: None,
+            url: None,
+            metadata: Some(metadata),
+            is_loaded: None,
+            is_external: None,
+            created_at: chrono::Utc::now().into(),
+            updated_at: chrono::Utc::now().into(),
+        }
+    }
+
+    #[test]
+    fn an_mcp_asset_read_takes_only_a_key_of_the_tenant() {
+        let own = file_naming("acme/2026/01/02/a.png");
+        assert_eq!(
+            asset_storage_key(&own, "acme", "/a.png").unwrap(),
+            "acme/2026/01/02/a.png"
+        );
+        // A foreign key answers exactly like a missing one.
+        let foreign = asset_storage_key(&file_naming("other/2026/01/02/a.png"), "acme", "/a.png")
+            .unwrap_err()
+            .to_string();
+        let mut none = file_naming("x");
+        none.metadata = None;
+        let missing = asset_storage_key(&none, "acme", "/a.png")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(foreign, missing);
     }
 }
