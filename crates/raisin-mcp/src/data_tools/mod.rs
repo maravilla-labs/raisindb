@@ -35,7 +35,7 @@ use crate::server::{DataOperation, DataPolicy};
 use crate::services::SharedSearchProvider;
 
 pub use function::FunctionTool;
-pub(crate) use nodes::is_hidden;
+pub(crate) use nodes::{hidden_on_path, is_hidden};
 pub use nodes::{
     CreateNodeTool, DeleteNodeTool, GetNodeTool, ListChildrenTool, ListWorkspacesTool,
     MoveNodeTool, QueryNodesTool, ReorderNodeTool, UpdateNodeTool,

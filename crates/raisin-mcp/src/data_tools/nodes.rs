@@ -111,23 +111,116 @@ pub(crate) fn without_hidden(hidden: &[String], value: Value) -> Value {
     }
 }
 
-/// Refuse a write on `path` when the node there is of a hidden type, with the
-/// same answer a missing node gets (the tool must not confirm it exists).
+/// The rows of a `sql_query` answer (a bare array, or an object carrying `rows`).
+fn rows_of(v: &Value) -> &[Value] {
+    match v {
+        Value::Array(a) => a,
+        Value::Object(m) => m
+            .get("rows")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        _ => &[],
+    }
+}
+
+/// `path` and every ancestor of it, nearest first (`/a/b/c` -> `/a/b/c`, `/a/b`, `/a`).
+pub(crate) fn self_and_ancestors(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut p = path.trim_end_matches('/').to_string();
+    while !p.is_empty() {
+        out.push(p.clone());
+        match p.rfind('/') {
+            Some(i) => p.truncate(i),
+            None => break,
+        }
+    }
+    out
+}
+
+/// `$n, $n+1, ...` for `values`, appended to `params`.
+fn marks(params: &mut Vec<Value>, values: impl IntoIterator<Item = String>) -> String {
+    let mut out = Vec::new();
+    for v in values {
+        params.push(json!(v));
+        out.push(format!("${}", params.len()));
+    }
+    out.join(", ")
+}
+
+/// Whether a node of a hidden type stands AT `path` or at any ANCESTOR of it: one statement, whatever the depth. A node
+/// below a hidden one is as hidden as the node itself (a vote under a question names the question in its path).
+pub(crate) async fn hidden_on_path(
+    backend: &DataBackend,
+    hidden: &[String],
+    workspace: &str,
+    path: &str,
+) -> Result<bool> {
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+    let paths = self_and_ancestors(path);
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    let table = crate::sql::quote_workspace(workspace)?;
+    let mut params = Vec::new();
+    let at = marks(&mut params, paths);
+    let types = marks(&mut params, hidden.iter().cloned());
+    let sql =
+        format!("SELECT path FROM {table} WHERE path IN ({at}) AND node_type IN ({types}) LIMIT 1");
+    let rows = backend.sql_query(&sql, params).await?;
+    Ok(!rows_of(&rows).is_empty())
+}
+
+/// Whether the SUBTREE below `path` holds a node of a hidden type: one statement.
+pub(crate) async fn hidden_below(
+    backend: &DataBackend,
+    hidden: &[String],
+    workspace: &str,
+    path: &str,
+) -> Result<bool> {
+    if hidden.is_empty() {
+        return Ok(false);
+    }
+    let table = crate::sql::quote_workspace(workspace)?;
+    let mut params = vec![json!(format!("{}/%", path.trim_end_matches('/')))];
+    let types = marks(&mut params, hidden.iter().cloned());
+    let sql =
+        format!("SELECT path FROM {table} WHERE path LIKE $1 AND node_type IN ({types}) LIMIT 1");
+    let rows = backend.sql_query(&sql, params).await?;
+    Ok(!rows_of(&rows).is_empty())
+}
+
+/// Refuse anything at `path` when it, or an ancestor, is of a hidden type, with the answer a missing node gets: the
+/// tool must not confirm it exists (no existence oracle) and nothing may be created under it.
 pub(crate) async fn refuse_hidden(
     backend: &DataBackend,
     hidden: &[String],
     workspace: &str,
     path: &str,
 ) -> Result<()> {
-    if hidden.is_empty() {
-        return Ok(());
+    if hidden_on_path(backend, hidden, workspace, path).await? {
+        return Err(McpError::not_found(format!("node not found: {path}")));
     }
-    match backend.node_get(workspace, path).await? {
-        Some(node) if is_hidden(hidden, &node) => {
-            Err(McpError::not_found(format!("node not found: {path}")))
-        }
-        _ => Ok(()),
+    Ok(())
+}
+
+/// [`refuse_hidden`] for a node that is deleted or moved WITH its subtree: also refused when a node of a hidden type
+/// lies below it, because the cascade would delete or move that node too.
+pub(crate) async fn refuse_hidden_subtree(
+    backend: &DataBackend,
+    hidden: &[String],
+    workspace: &str,
+    path: &str,
+) -> Result<()> {
+    refuse_hidden(backend, hidden, workspace, path).await?;
+    if hidden_below(backend, hidden, workspace, path).await? {
+        return Err(McpError::invalid_params(format!(
+            "`{path}` holds records this MCP server's data tools do not manage; it cannot be deleted or moved here"
+        )));
     }
+    Ok(())
 }
 
 /// `get_node` — fetch a single node by path within a workspace.
@@ -178,6 +271,7 @@ impl Tool for GetNodeTool {
     async fn call(&self, identity: &McpIdentity, args: Value) -> Result<Value> {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
+        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
         match self.backend.node_get(&workspace, path).await? {
             Some(node) if !is_hidden(&self.hidden, &node) => Ok(node),
             _ => Err(McpError::not_found(format!("node not found: {path}"))),
@@ -259,6 +353,9 @@ impl Tool for QueryNodesTool {
             clauses.push(format!("node_type NOT IN ({})", marks.join(", ")));
         }
         if let Some(parent) = args.get("parent_path").and_then(Value::as_str) {
+            if hidden_on_path(&self.backend, &self.hidden, workspace, parent).await? {
+                return Ok(json!([]));
+            }
             params.push(json!(parent));
             clauses.push(format!("parent_path = ${}", params.len()));
         }
@@ -344,6 +441,7 @@ impl Tool for CreateNodeTool {
             "node_type": node_type,
             "properties": properties,
         });
+        refuse_hidden(&self.backend, &self.hidden, &workspace, parent_path).await?;
         let created = self
             .backend
             .node_create(&workspace, parent_path, data)
@@ -464,7 +562,7 @@ impl Tool for DeleteNodeTool {
     async fn call(&self, identity: &McpIdentity, args: Value) -> Result<Value> {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
-        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
+        refuse_hidden_subtree(&self.backend, &self.hidden, &workspace, path).await?;
         self.backend.node_delete(&workspace, path).await?;
         Ok(json!({ "deleted": true, "path": path }))
     }
@@ -526,7 +624,8 @@ impl Tool for MoveNodeTool {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let path = require_str(&args, "path")?;
         let new_parent_path = require_str(&args, "new_parent_path")?;
-        refuse_hidden(&self.backend, &self.hidden, &workspace, path).await?;
+        refuse_hidden_subtree(&self.backend, &self.hidden, &workspace, path).await?;
+        refuse_hidden(&self.backend, &self.hidden, &workspace, new_parent_path).await?;
         let moved = self
             .backend
             .node_move(&workspace, path, new_parent_path)
@@ -602,6 +701,10 @@ impl Tool for ReorderNodeTool {
         let position = args.get("position").and_then(Value::as_u64);
         let child = format!("{}/{name}", parent_path.trim_end_matches('/'));
         refuse_hidden(&self.backend, &self.hidden, &workspace, &child).await?;
+        for sibling in [before, after].into_iter().flatten() {
+            let sib = format!("{}/{sibling}", parent_path.trim_end_matches('/'));
+            refuse_hidden(&self.backend, &self.hidden, &workspace, &sib).await?;
+        }
 
         match (before, after, position) {
             (Some(_), Some(_), _) => Err(McpError::invalid_params(
@@ -693,6 +796,7 @@ impl Tool for ListChildrenTool {
         let workspace = resolve_workspace(&args, identity, &self.allowed)?;
         let parent_path = require_str(&args, "parent_path")?;
         let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as u32);
+        refuse_hidden(&self.backend, &self.hidden, &workspace, parent_path).await?;
         let children = self
             .backend
             .node_get_children(&workspace, parent_path, limit)
@@ -747,126 +851,205 @@ mod hidden_type_tests {
     use super::*;
     use raisin_functions::api::MockFunctionApi;
 
-    // The mock answers every node as a `raisin:Page`; hiding that type stands for
-    // hiding a Q&A question or a poll answer in a real store.
-    const PAGE: &str = "raisin:Page";
+    // A store where /e/qa/q1 is a hidden studio:QAQuestion (with a vote below it), /e/qa its visible session, and
+    // /e/other an ordinary node with nothing hidden below. The mock answers the hidden-type statements from that
+    // picture; everything else is the mock's canned node (`raisin:Page`).
+    const HIDDEN_PATH: &str = "/e/qa/q1";
 
-    fn hidden(types: &[&str]) -> HiddenTypes {
-        Arc::new(types.iter().map(|t| t.to_string()).collect())
+    fn store() -> Arc<MockFunctionApi> {
+        Arc::new(MockFunctionApi::new(json!({})).with_sql_responder(|sql, params| {
+            let strs: Vec<&str> = params.iter().filter_map(Value::as_str).collect();
+            if sql.contains("path IN (") {
+                // self and ancestors: hidden when any of them is (or is under) the question
+                let hit = strs.iter().any(|p| *p == HIDDEN_PATH || p.starts_with("/e/qa/q1/"));
+                return Ok(if hit { json!([{ "path": HIDDEN_PATH }]) } else { json!([]) });
+            }
+            if sql.contains("path LIKE $1") {
+                let prefix = strs[0].trim_end_matches('%');
+                let hit = HIDDEN_PATH.starts_with(prefix);
+                return Ok(if hit { json!([{ "path": HIDDEN_PATH }]) } else { json!([]) });
+            }
+            Ok(json!([{ "path": "/e/x", "node_type": "studio:Event" }, { "path": HIDDEN_PATH, "node_type": "studio:QAQuestion" }]))
+        }))
     }
 
+    fn hidden() -> HiddenTypes {
+        Arc::new(vec!["studio:QAQuestion".into(), "studio:Vote".into()])
+    }
     fn me() -> McpIdentity {
         McpIdentity::new("alice", "repo")
     }
-
     fn allowed() -> AllowedWorkspaces {
         Arc::new(vec!["events".to_string()])
     }
+    fn not_found(e: McpError) -> bool {
+        e.to_string().contains("not found")
+    }
 
-    #[tokio::test]
-    async fn a_hidden_node_reads_as_missing_and_a_shown_one_reads() {
-        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
-        let args = json!({ "path": "/e/qa/q1", "workspace": "events" });
-        let shown = GetNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(hidden(&["studio:QAQuestion"]));
+    #[test]
+    fn ancestors_are_listed_nearest_first() {
         assert_eq!(
-            shown.call(&me(), args.clone()).await.unwrap()["node_type"],
-            PAGE
+            self_and_ancestors("/e/qa/q1/v1"),
+            vec!["/e/qa/q1/v1", "/e/qa/q1", "/e/qa", "/e"]
         );
-        let hid = GetNodeTool::new(api, allowed()).with_hidden_types(hidden(&[PAGE]));
-        let err = hid.call(&me(), args).await.unwrap_err().to_string();
-        assert!(err.contains("node not found: /e/qa/q1"), "{err}");
+        assert!(self_and_ancestors("/").is_empty());
     }
 
     #[tokio::test]
-    async fn writes_on_a_hidden_node_are_refused_like_a_missing_one() {
-        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
-        let h = hidden(&[PAGE]);
-        let path = json!({ "path": "/e/qa/q1", "workspace": "events" });
-        let e = DeleteNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(h.clone())
-            .call(&me(), path.clone())
+    async fn reads_of_a_hidden_node_or_anything_below_it_answer_not_found() {
+        let api: DataBackend = store();
+        let get = GetNodeTool::new(api.clone(), allowed()).with_hidden_types(hidden());
+        for p in [HIDDEN_PATH, "/e/qa/q1/v1"] {
+            assert!(
+                not_found(
+                    get.call(&me(), json!({ "path": p, "workspace": "events" }))
+                        .await
+                        .unwrap_err()
+                ),
+                "{p}"
+            );
+        }
+        assert!(
+            get.call(&me(), json!({ "path": "/e/other", "workspace": "events" }))
+                .await
+                .is_ok(),
+            "a shown node reads"
+        );
+        let kids = ListChildrenTool::new(api.clone(), allowed()).with_hidden_types(hidden());
+        assert!(not_found(
+            kids.call(
+                &me(),
+                json!({ "parent_path": HIDDEN_PATH, "workspace": "events" })
+            )
             .await
-            .unwrap_err();
-        assert!(e.to_string().contains("node not found"), "{e}");
-        let upd = json!({ "path": "/e/qa/q1", "workspace": "events", "properties": { "author_name": "x" } });
-        assert!(UpdateNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(h.clone())
-            .call(&me(), upd)
+            .unwrap_err()
+        ));
+        let q = QueryNodesTool::new(api, allowed()).with_hidden_types(hidden());
+        assert_eq!(
+            q.call(
+                &me(),
+                json!({ "parent_path": HIDDEN_PATH, "workspace": "events" })
+            )
             .await
-            .is_err());
-        let mv = json!({ "path": "/e/qa/q1", "new_parent_path": "/x", "workspace": "events" });
-        assert!(MoveNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(h.clone())
-            .call(&me(), mv)
-            .await
-            .is_err());
-        let ro =
-            json!({ "parent_path": "/e/qa", "name": "q1", "position": 0, "workspace": "events" });
-        assert!(ReorderNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(h.clone())
-            .call(&me(), ro)
-            .await
-            .is_err());
-        let cr = json!({ "parent_path": "/e/qa", "name": "q2", "node_type": PAGE, "workspace": "events" });
-        assert!(CreateNodeTool::new(api.clone(), allowed())
-            .with_hidden_types(h)
-            .call(&me(), cr)
-            .await
-            .is_err());
-        // nothing hidden: the same delete goes through
-        assert!(DeleteNodeTool::new(api, allowed())
-            .call(&me(), path)
-            .await
-            .is_ok());
-    }
-
-    #[tokio::test]
-    async fn lists_and_queries_leave_hidden_types_out() {
-        let api: DataBackend = Arc::new(MockFunctionApi::new(json!({})));
-        let kids = ListChildrenTool::new(api.clone(), allowed()).with_hidden_types(hidden(&[PAGE]));
-        let r = kids
-            .call(&me(), json!({ "parent_path": "/e", "workspace": "events" }))
-            .await
-            .unwrap();
-        assert_eq!(r["count"], 0);
-
-        let mock = Arc::new(MockFunctionApi::new(json!({})).with_sql_responder(|_, _| {
-            Ok(json!([{ "path": "/a", "node_type": "studio:Event" }, { "path": "/a/qa/q1", "node_type": "studio:QAQuestion" }]))
-        }));
-        let api: DataBackend = mock.clone();
-        let q = QueryNodesTool::new(api, allowed())
-            .with_hidden_types(hidden(&["studio:QAQuestion", "studio:PollResponse"]));
+            .unwrap(),
+            json!([])
+        );
         let rows = q
             .call(&me(), json!({ "workspace": "events" }))
             .await
             .unwrap();
         assert_eq!(
             rows,
-            json!([{ "path": "/a", "node_type": "studio:Event" }]),
-            "a row of a hidden type is dropped"
-        );
-        let sent = mock.sql_queries();
-        assert!(
-            sent[0]["sql"]
-                .as_str()
-                .unwrap()
-                .contains("node_type NOT IN ($1, $2)"),
-            "{sent:?}"
+            json!([{ "path": "/e/x", "node_type": "studio:Event" }]),
+            "a hidden row is dropped"
         );
         assert_eq!(
-            sent[0]["params"],
-            json!(["studio:QAQuestion", "studio:PollResponse"])
-        );
-        // asking for a hidden type by name: nothing, and no statement
-        let none = q
-            .call(
+            q.call(
                 &me(),
-                json!({ "workspace": "events", "node_type": "studio:PollResponse" }),
+                json!({ "workspace": "events", "node_type": "studio:Vote" })
             )
             .await
-            .unwrap();
-        assert_eq!(none, json!([]));
-        assert_eq!(mock.sql_queries().len(), 1);
+            .unwrap(),
+            json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn no_write_reaches_a_hidden_node_its_parent_or_its_subtree() {
+        let mock = store();
+        let api: DataBackend = mock.clone();
+        let h = hidden();
+        let ws = |v: Value| {
+            let mut v = v;
+            v["workspace"] = json!("events");
+            v
+        };
+        // the node itself
+        assert!(not_found(
+            UpdateNodeTool::new(api.clone(), allowed())
+                .with_hidden_types(h.clone())
+                .call(
+                    &me(),
+                    ws(json!({ "path": HIDDEN_PATH, "properties": { "author_name": "x" } }))
+                )
+                .await
+                .unwrap_err()
+        ));
+        // a hidden PARENT: no create under it, no move into it, no reorder among its children
+        assert!(not_found(CreateNodeTool::new(api.clone(), allowed()).with_hidden_types(h.clone())
+            .call(&me(), ws(json!({ "parent_path": HIDDEN_PATH, "name": "n", "node_type": "studio:Note" }))).await.unwrap_err()));
+        assert!(not_found(
+            MoveNodeTool::new(api.clone(), allowed())
+                .with_hidden_types(h.clone())
+                .call(
+                    &me(),
+                    ws(json!({ "path": "/e/other", "new_parent_path": HIDDEN_PATH }))
+                )
+                .await
+                .unwrap_err()
+        ));
+        assert!(not_found(
+            ReorderNodeTool::new(api.clone(), allowed())
+                .with_hidden_types(h.clone())
+                .call(
+                    &me(),
+                    ws(json!({ "parent_path": HIDDEN_PATH, "name": "v1", "position": 0 }))
+                )
+                .await
+                .unwrap_err()
+        ));
+        // a hidden SIBLING named as the anchor
+        assert!(not_found(
+            ReorderNodeTool::new(api.clone(), allowed())
+                .with_hidden_types(h.clone())
+                .call(
+                    &me(),
+                    ws(json!({ "parent_path": "/e/qa", "name": "q2", "before": "q1" }))
+                )
+                .await
+                .unwrap_err()
+        ));
+        // a visible parent whose SUBTREE holds a hidden node: neither deleted nor moved with it
+        for tool in ["delete", "move"] {
+            let e = if tool == "delete" {
+                DeleteNodeTool::new(api.clone(), allowed())
+                    .with_hidden_types(h.clone())
+                    .call(&me(), ws(json!({ "path": "/e/qa" })))
+                    .await
+            } else {
+                MoveNodeTool::new(api.clone(), allowed())
+                    .with_hidden_types(h.clone())
+                    .call(
+                        &me(),
+                        ws(json!({ "path": "/e/qa", "new_parent_path": "/e/other" })),
+                    )
+                    .await
+            }
+            .unwrap_err();
+            assert!(
+                e.to_string().contains("cannot be deleted or moved"),
+                "{tool}: {e}"
+            );
+        }
+        assert!(
+            mock.sql_queries()
+                .iter()
+                .any(|q| q["sql"].as_str().unwrap().contains("path LIKE $1")
+                    && q["params"][0] == "/e/qa/%"),
+            "the subtree is checked with one statement"
+        );
+        // a node with nothing hidden on its path or below: delete goes through
+        assert!(DeleteNodeTool::new(api.clone(), allowed())
+            .with_hidden_types(h)
+            .call(&me(), ws(json!({ "path": "/e/other" })))
+            .await
+            .is_ok());
+        // and nothing hidden configured: no extra statement at all
+        let before = mock.sql_queries().len();
+        assert!(DeleteNodeTool::new(api, allowed())
+            .call(&me(), ws(json!({ "path": "/e/qa" })))
+            .await
+            .is_ok());
+        assert_eq!(mock.sql_queries().len(), before);
     }
 }

@@ -178,6 +178,12 @@ impl NodeResourceProvider {
             });
         }
 
+        // a node below a hidden one is as hidden as the node itself (same answer as a missing one)
+        if crate::data_tools::hidden_on_path(&self.backend, &self.hidden_types, &workspace, &path)
+            .await?
+        {
+            return Err(McpError::not_found(format!("resource not found: {uri}")));
+        }
         let node: Option<Value> = self.backend.node_get(&workspace, &path).await?;
         let value = node
             .filter(|n| !crate::data_tools::is_hidden(&self.hidden_types, n))
