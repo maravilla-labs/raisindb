@@ -15,7 +15,10 @@
 //! Creates the main trigger matcher callback that queries storage for
 //! both inline function triggers and standalone trigger nodes.
 
+use raisin_error::Result;
+use raisin_models::nodes::Node;
 use raisin_storage::{ListOptions, NodeRepository, Storage, StorageScope};
+use std::future::Future;
 use std::sync::Arc;
 
 use super::inline_triggers::{process_inline_triggers, InlineTriggerContext};
@@ -83,31 +86,27 @@ pub fn create_trigger_matcher<S: Storage + 'static>(storage: Arc<S>) -> TriggerM
                     changed_properties: changed_properties.as_deref(),
                 };
 
-                // Query all raisin:Function nodes in the functions workspace
-                let functions = storage
-                    .nodes()
-                    .list_by_type(
-                        StorageScope::new(&tenant_id, &repo_id, &branch, "functions"),
-                        "raisin:Function",
-                        ListOptions::default(),
-                    )
-                    .await?;
+                // Every trigger definition: raisin:Function nodes (inline
+                // triggers) and standalone raisin:Trigger nodes. A failed
+                // listing fails the job so it is retried; it never reads as
+                // "no triggers", which would drop the event for good.
+                let (functions, standalone_triggers) = list_trigger_definitions(|node_type| {
+                    let storage = storage.clone();
+                    let scope = StorageScope::new(&tenant_id, &repo_id, &branch, "functions");
+                    async move {
+                        storage
+                            .nodes()
+                            .list_by_type(scope, node_type, ListOptions::default())
+                            .await
+                    }
+                })
+                .await?;
 
                 // Process inline triggers on raisin:Function nodes
                 process_inline_triggers(&storage, functions, &ctx, &mut matches, &mut all_results)
                     .await?;
 
-                // Query and process standalone raisin:Trigger nodes
-                let standalone_triggers = storage
-                    .nodes()
-                    .list_by_type(
-                        StorageScope::new(&tenant_id, &repo_id, &branch, "functions"),
-                        "raisin:Trigger",
-                        ListOptions::default(),
-                    )
-                    .await
-                    .unwrap_or_default();
-
+                // Process standalone raisin:Trigger nodes
                 process_standalone_triggers(
                     &storage,
                     standalone_triggers,
@@ -129,4 +128,17 @@ pub fn create_trigger_matcher<S: Storage + 'static>(storage: Arc<S>) -> TriggerM
             })
         },
     )
+}
+
+/// List the trigger definitions of a scope: `raisin:Function` nodes, then
+/// standalone `raisin:Trigger` nodes. An error of either listing is returned,
+/// so the evaluation job fails and is retried instead of matching nothing.
+pub(super) async fn list_trigger_definitions<F, Fut>(mut list: F) -> Result<(Vec<Node>, Vec<Node>)>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: Future<Output = Result<Vec<Node>>>,
+{
+    let functions = list("raisin:Function").await?;
+    let triggers = list("raisin:Trigger").await?;
+    Ok((functions, triggers))
 }

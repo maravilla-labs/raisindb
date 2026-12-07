@@ -67,8 +67,10 @@ impl<S: Storage> TriggerRegistry<S> {
                 "raisin:Trigger",
                 ListOptions::default(),
             )
-            .await
-            .unwrap_or_default();
+            // A failed read must fail the load (the scope then fails open),
+            // never build a snapshot without the standalone triggers, which
+            // would quick-reject their events for the whole TTL.
+            .await?;
 
         for trigger_node in standalone_triggers {
             if let Some(cached) = self

@@ -359,3 +359,53 @@ fn test_property_filter_comparison_operators() {
         &serde_json::json!({"$in": [10, 50, 100]})
     ));
 }
+
+mod listing {
+    use super::super::matcher::list_trigger_definitions;
+    use raisin_error::Error;
+    use raisin_models::nodes::Node;
+
+    fn node(node_type: &str) -> Node {
+        Node {
+            node_type: node_type.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_trigger_listing_fails_the_job_instead_of_matching_nothing() {
+        let result = list_trigger_definitions(|node_type| async move {
+            match node_type {
+                "raisin:Function" => Ok(vec![node(node_type)]),
+                _ => Err(Error::Backend("storage unavailable".into())),
+            }
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "a storage error on the raisin:Trigger listing must be returned so the job is retried"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_function_listing_fails_the_job_too() {
+        let result = list_trigger_definitions(|node_type| async move {
+            match node_type {
+                "raisin:Function" => Err(Error::Backend("storage unavailable".into())),
+                _ => Ok(vec![]),
+            }
+        })
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn both_listings_are_returned() {
+        let (functions, triggers) =
+            list_trigger_definitions(|node_type| async move { Ok(vec![node(node_type)]) })
+                .await
+                .unwrap();
+        assert_eq!(functions[0].node_type, "raisin:Function");
+        assert_eq!(triggers[0].node_type, "raisin:Trigger");
+    }
+}
