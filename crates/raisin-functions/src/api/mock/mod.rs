@@ -756,16 +756,7 @@ impl FunctionApi for MockFunctionApi {
                 })?;
                 Utc.from_utc_datetime(&naive)
             }
-            None => DateTime::parse_from_rfc3339(date_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .or_else(|_| {
-                    NaiveDateTime::parse_from_str(
-                        &format!("{}T00:00:00", date_str),
-                        "%Y-%m-%dT%H:%M:%S",
-                    )
-                    .map(|naive| Utc.from_utc_datetime(&naive))
-                })
-                .map_err(|e| raisin_error::Error::Validation(format!("Invalid ISO date: {}", e)))?,
+            None => return crate::api::date_text::parse_iso(date_str),
         };
         Ok(dt.timestamp())
     }

@@ -208,6 +208,46 @@ def handler(input):
         assert_eq!(output["zone"], "Europe/Zurich");
     }
 
+    /// `raisin.date.parse` reaches the shared rule (`api::date_text`): naive
+    /// date-times are UTC, `T` or a space, with or without seconds, Z or an
+    /// offset. The Rust/WASM SDK calls the same host method.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_date_parse_accepts_naive_and_short_date_times() {
+        let runtime = StarlarkRuntime::new();
+        let api = Arc::new(MockFunctionApi::new(serde_json::json!({})));
+
+        let code = r#"
+def handler(input):
+    return {
+        "minutes": raisin.date.parse("2026-12-07T09:30"),
+        "space": raisin.date.parse("2026-12-07 09:30:00"),
+        "offset": raisin.date.parse("2026-12-07T10:30+01:00"),
+        "fraction": raisin.date.parse("2026-12-07T09:30:00.5Z"),
+        "date": raisin.date.parse("2026-12-07"),
+    }
+"#;
+
+        let context = create_test_context();
+        let metadata = FunctionMetadata::starlark("test-date-parse");
+        let result = runtime
+            .execute(
+                &FunctionCode::from(code),
+                "handler",
+                context,
+                &metadata,
+                api,
+                HashMap::new(),
+            )
+            .await
+            .expect("execution ok");
+        assert!(result.success, "function errored: {:?}", result.error);
+        let output = result.output.unwrap();
+        for key in ["minutes", "space", "offset", "fraction"] {
+            assert_eq!(output[key], 1_796_635_800_i64, "{key}");
+        }
+        assert_eq!(output["date"], 1_796_601_600_i64);
+    }
+
     /// Parity with the QuickJS `test_secrets_bindings`: `raisin.secrets.*` is
     /// exposed via the shared registry (Starlark auto-generates the namespace
     /// from the descriptor `category`) and behaves identically — same names,

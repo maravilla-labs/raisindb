@@ -35,22 +35,8 @@ impl RaisinFunctionApi {
                 })?;
                 Utc.from_utc_datetime(&naive)
             }
-            None => {
-                // Try RFC3339/ISO 8601 first
-                DateTime::parse_from_rfc3339(date_str)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .or_else(|_| {
-                        // Try common date-only format
-                        NaiveDateTime::parse_from_str(
-                            &format!("{}T00:00:00", date_str),
-                            "%Y-%m-%dT%H:%M:%S",
-                        )
-                        .map(|naive| Utc.from_utc_datetime(&naive))
-                    })
-                    .map_err(|e| {
-                        raisin_error::Error::Validation(format!("Invalid ISO date: {}", e))
-                    })?
-            }
+            // One rule for every runtime: crate::api::date_text.
+            None => return crate::api::date_text::parse_iso(date_str),
         };
         Ok(dt.timestamp())
     }

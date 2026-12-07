@@ -18,6 +18,7 @@
 
 mod ai;
 mod callbacks;
+pub(crate) mod date_text;
 pub(crate) mod date_zone;
 mod mock;
 mod raisindb;
