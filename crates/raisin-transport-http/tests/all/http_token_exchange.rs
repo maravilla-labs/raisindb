@@ -307,6 +307,24 @@ async fn a_token_is_redeemed_once() {
     assert_eq!(body["code"], "INVALID_TOKEN", "{body}");
 }
 
+/// The issuer may add claims the engine does not know (Flightdeck's `state`,
+/// which only the relying browser checks): they are signed, so they cannot be
+/// forged, and they neither break the exchange nor change what it grants.
+#[tokio::test]
+async fn a_token_with_unknown_claims_still_exchanges() {
+    let env = env("sso-extra-claims", true).await;
+    let mut c = claims("ada@example.com", &["studio_editor"]);
+    c["state"] = json!("c3RhdGUtZnJvbS10aGUtYnJvd3Nlcg");
+    c["x_note"] = json!({ "anything": [1, 2, 3] });
+    let token = sign(&env.key, &header(), &c);
+    let (status, body) = exchange(&env, &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let home = body["identity"]["home"].as_str().unwrap().to_string();
+    let roles = user_roles(&env, &home).await;
+    assert!(roles.contains(&"studio_editor".to_string()), "{roles:?}");
+    assert!(!roles.contains(&"studio_admin".to_string()), "{roles:?}");
+}
+
 #[tokio::test]
 async fn roles_are_added_never_removed() {
     let env = env("sso-roles", true).await;
