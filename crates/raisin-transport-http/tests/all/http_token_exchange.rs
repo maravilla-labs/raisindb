@@ -33,6 +33,7 @@ const ACL: &str = "raisin:access_control";
 
 struct Env {
     app: axum::Router,
+    auth: Arc<raisin_rocksdb::AuthService>,
     storage: Arc<RocksDBStorage>,
     key: SigningKey,
     jwks_uri: String,
@@ -94,6 +95,9 @@ fn issuer_entry(jwks_uri: &str) -> PropertyValue {
 }
 
 async fn env(label: &str, trust: bool) -> Env {
+    // The issuer here is a plain-http listener on 127.0.0.1: only dev mode
+    // lets the engine fetch a key set from there.
+    raisin_crypto::set_dev_mode(true);
     let storage = fresh_storage(label);
     let auth = Arc::new(raisin_rocksdb::AuthService::new(
         raisin_rocksdb::AdminUserStore::new(storage.db().clone()),
@@ -124,7 +128,7 @@ async fn env(label: &str, trust: bool) -> Env {
         None,
         None,
         Some(storage.clone()),
-        Some(auth),
+        Some(auth.clone()),
         None,
         None,
         None,
@@ -174,6 +178,7 @@ async fn env(label: &str, trust: bool) -> Env {
     }
     Env {
         app,
+        auth,
         storage,
         key,
         jwks_uri,
@@ -537,4 +542,207 @@ async fn a_token_for_the_repo_is_refused_on_another_repo_path() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
+}
+
+#[tokio::test]
+async fn the_same_email_with_another_subject_is_refused() {
+    let env = env("sso-subject", true).await;
+    let first = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_editor"]),
+    );
+    assert_eq!(exchange(&env, &first).await.0, StatusCode::OK);
+    // The issuer's token for the same address but a different member.
+    let mut c = claims("ada@example.com", &["studio_admin"]);
+    c["sub"] = json!("pw_someone_else");
+    let (status, body) = exchange(&env, &sign(&env.key, &header(), &c)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "INVALID_TOKEN");
+    // The first member still signs in, and gained nothing from the refusal.
+    let again = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_editor"]),
+    );
+    let (status, body) = exchange(&env, &again).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let roles = user_roles(&env, body["identity"]["home"].as_str().unwrap()).await;
+    assert!(!roles.contains(&"studio_admin".to_string()), "{roles:?}");
+}
+
+#[tokio::test]
+async fn tokens_and_roles_are_scoped_to_the_path_repo() {
+    let env = env("sso-scope", true).await;
+    create_repository(&env.app, "shop", "main").await;
+    let token = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_admin"]),
+    );
+    let (status, body) = exchange(&env, &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The session names the repo of the path, and the home is in that repo only.
+    let claims_b64 = body["access_token"]
+        .as_str()
+        .unwrap()
+        .split('.')
+        .nth(1)
+        .unwrap();
+    let c: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims_b64).unwrap()).unwrap();
+    assert_eq!(
+        c["repository"].as_str().or(c["repo"].as_str()),
+        Some(REPO),
+        "{c}"
+    );
+}
+
+fn put_config(repo: &str, bearer: &str, properties: Value) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(format!(
+            "/api/repository/{repo}/main/head/raisin:system/config/repos/{repo}"
+        ))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {bearer}"))
+        .body(Body::from(
+            serde_json::to_vec(&json!({ "properties": properties })).unwrap(),
+        ))
+        .unwrap()
+}
+
+async fn issuer_count(env: &Env) -> usize {
+    let node = raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(AuthContext::system())
+    .get_by_path(&format!("/config/repos/{REPO}"))
+    .await
+    .unwrap()
+    .unwrap();
+    match node.properties.get("trusted_token_issuers") {
+        Some(PropertyValue::Array(a)) => a.len(),
+        _ => 0,
+    }
+}
+
+/// Whoever can write `trusted_token_issuers` can sign in as anyone: a repo
+/// role, whatever it grants, cannot; the operator can, with a safe address.
+#[tokio::test]
+async fn a_repo_role_cannot_register_an_issuer() {
+    let env = env("sso-operator-only", true).await;
+    // A role that grants everything everywhere in the repo.
+    let everything = serde_json::from_value::<HashMap<String, PropertyValue>>(json!({
+        "role_id": "everything", "name": "everything", "inherits": [],
+        "permissions": [{ "path": "/**", "operations": ["create", "read", "update", "delete"] }],
+    }))
+    .unwrap();
+    let node = |id: &str, path: &str, ty: &str, parent: &str, props| raisin_models::nodes::Node {
+        id: id.to_string(),
+        name: id.to_string(),
+        path: path.to_string(),
+        node_type: ty.to_string(),
+        properties: props,
+        parent: Some(parent.to_string()),
+        version: 1,
+        created_at: Some(chrono::Utc::now()),
+        updated_at: Some(chrono::Utc::now()),
+        tenant_id: Some(TENANT.to_string()),
+        workspace: Some(ACL.to_string()),
+        ..Default::default()
+    };
+    let nodes = env.storage.nodes_impl();
+    nodes
+        .add(
+            TENANT,
+            REPO,
+            "main",
+            ACL,
+            node("roles", "/roles", "raisin:AclFolder", "/", HashMap::new()),
+        )
+        .await
+        .unwrap();
+    nodes
+        .add(
+            TENANT,
+            REPO,
+            "main",
+            ACL,
+            node(
+                "everything",
+                "/roles/everything",
+                "raisin:Role",
+                "roles",
+                everything,
+            ),
+        )
+        .await
+        .unwrap();
+    let (_, user_key) = env
+        .auth
+        .create_scoped_api_key(
+            TENANT,
+            "admin-ish",
+            raisin_models::api_key::ApiKeyScope {
+                repo: REPO.to_string(),
+                roles: vec!["everything".to_string()],
+            },
+        )
+        .unwrap();
+
+    let evil = json!({
+        "repo_id": REPO,
+        "trusted_token_issuers": [{
+            "issuer": "https://evil.example", "jwks_uri": "https://evil.example/jwks.json",
+            "audience": AUD, "allowed_roles": ["studio_admin"],
+        }],
+    });
+    assert_eq!(issuer_count(&env).await, 1);
+
+    // The role: refused, nothing changes.
+    let (status, text) = send(&env.app, put_config(REPO, &user_key, evil.clone())).await;
+    assert!(!status.is_success(), "{status} {text}");
+    assert_eq!(issuer_count(&env).await, 1, "unchanged");
+    // ... and it cannot create a second config carrying one either.
+    let create = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/repository/{REPO}/main/head/raisin:system/config/repos"
+        ))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {user_key}"))
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "name": "other", "node_type": "raisin:RepoAuthConfig", "properties": evil,
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, text) = send(&env.app, create).await;
+    assert!(!status.is_success(), "{status} {text}");
+
+    // The operator: an address inside the network is refused when written ...
+    // (dev mode lets a local test issuer through, so check the write rule
+    // itself with a non-https scheme, refused in every mode)
+    let bad = json!({ "repo_id": REPO, "trusted_token_issuers": [{
+        "issuer": "https://evil.example", "jwks_uri": "file:///etc/passwd", "audience": AUD,
+    }]});
+    let (status, text) = send(&env.app, put_config(REPO, crate::support::ADMIN_TOKEN, bad)).await;
+    assert!(!status.is_success(), "{status} {text}");
+    assert_eq!(issuer_count(&env).await, 1);
+    // ... and a good entry is written.
+    let (status, text) = send(
+        &env.app,
+        put_config(REPO, crate::support::ADMIN_TOKEN, evil),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "the operator writes it: {status} {text}"
+    );
+    assert_eq!(issuer_count(&env).await, 1);
 }

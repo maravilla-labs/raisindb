@@ -151,3 +151,223 @@ impl RepoAuthConfig {
         self.anonymous_enabled.unwrap_or(tenant_default)
     }
 }
+
+/// Whether the engine must not connect to `ip` on behalf of a configured URL:
+/// loopback, unspecified, private (RFC 1918, CGNAT 100.64/10, ULA fc00::/7),
+/// link-local (169.254/16 including the cloud metadata address, fe80::/10),
+/// multicast, broadcast, documentation and reserved ranges, and IPv4 addresses
+/// wrapped in IPv6 (mapped, compatible, 6to4 and NAT64 forms) judged as the
+/// IPv4 address they carry.
+pub fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15
+                || o[0] >= 240 // reserved
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+                return true;
+            }
+            if (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 {
+                return true; // ULA, link-local
+            }
+            if s[0] == 0x2001 && s[1] == 0x0db8 {
+                return true; // documentation
+            }
+            // IPv4 inside IPv6: judge the embedded address.
+            let embedded = if s[0..5] == [0, 0, 0, 0, 0] && (s[5] == 0xffff || s[5] == 0) {
+                Some(((s[6] as u32) << 16) | s[7] as u32) // mapped / compatible
+            } else if s[0] == 0x0064 && s[1] == 0xff9b {
+                Some(((s[6] as u32) << 16) | s[7] as u32) // NAT64 64:ff9b::/96
+            } else if s[0] == 0x2002 {
+                Some(((s[1] as u32) << 16) | s[2] as u32) // 6to4
+            } else {
+                None
+            };
+            embedded.is_some_and(|v| is_blocked_ip(IpAddr::V4(std::net::Ipv4Addr::from(v))))
+        }
+    }
+}
+
+/// Why `uri` may not be the `jwks_uri` of a trusted token issuer, if it may
+/// not: it must be an `https` URL with a host and no credentials, and a host
+/// that is an address (or a name that only ever means this machine or its
+/// network) must not be a blocked one. `allow_insecure` (the engine's dev
+/// mode) also allows `http` and local hosts. Names are resolved, and every
+/// address judged again, when the key set is fetched.
+pub fn jwks_uri_problem(uri: &str, allow_insecure: bool) -> Option<String> {
+    let Ok(url) = url::Url::parse(uri) else {
+        return Some("jwks_uri is not a URL".into());
+    };
+    let scheme_ok = url.scheme() == "https" || (allow_insecure && url.scheme() == "http");
+    if !scheme_ok {
+        return Some("jwks_uri must be an https URL".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Some("jwks_uri must not carry credentials".into());
+    }
+    if allow_insecure {
+        return None;
+    }
+    match url.host() {
+        None => Some("jwks_uri has no host".into()),
+        Some(url::Host::Ipv4(ip)) if is_blocked_ip(ip.into()) => {
+            Some("jwks_uri points at a private or reserved address".into())
+        }
+        Some(url::Host::Ipv6(ip)) if is_blocked_ip(ip.into()) => {
+            Some("jwks_uri points at a private or reserved address".into())
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            if d == "localhost"
+                || d.ends_with(".localhost")
+                || d.ends_with(".internal")
+                || d.ends_with(".local")
+            {
+                Some("jwks_uri points at a local host name".into())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Check the `trusted_token_issuers` of a `raisin:RepoAuthConfig`'s properties
+/// as they are written. Absent or empty is fine; each entry needs a non-empty
+/// `issuer`, `audience` and a `jwks_uri` that passes [`jwks_uri_problem`].
+pub fn validate_trusted_issuers(
+    properties: &std::collections::HashMap<String, crate::nodes::properties::PropertyValue>,
+    allow_insecure: bool,
+) -> Result<(), String> {
+    use crate::nodes::properties::PropertyValue;
+    let Some(value) = properties.get("trusted_token_issuers") else {
+        return Ok(());
+    };
+    let items = match value {
+        PropertyValue::Null => return Ok(()),
+        PropertyValue::Array(items) => items,
+        _ => return Err("trusted_token_issuers must be a list".into()),
+    };
+    for item in items {
+        let json = serde_json::to_value(item).map_err(|e| e.to_string())?;
+        let entry: TrustedTokenIssuer = serde_json::from_value(json).map_err(|_| {
+            "trusted_token_issuers entries need issuer, jwks_uri and audience".to_string()
+        })?;
+        if entry.issuer.is_empty() || entry.audience.is_empty() {
+            return Err("trusted_token_issuers entries need an issuer and an audience".into());
+        }
+        if let Some(problem) = jwks_uri_problem(&entry.jwks_uri, allow_insecure) {
+            return Err(problem);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod issuer_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "192.0.0.5",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::1",
+            "::",
+            "fe80::1",
+            "fd00::1",
+            "fc00::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::",
+            "2001:db8::1",
+        ] {
+            assert!(is_blocked_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "1.1.1.1",
+            "93.184.216.34",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2606:4700::1111",
+            "::ffff:1.1.1.1",
+        ] {
+            assert!(!is_blocked_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn jwks_uris() {
+        assert!(
+            jwks_uri_problem("https://app.maravilla.cloud/.well-known/k.json", false).is_none()
+        );
+        for bad in [
+            "http://app.maravilla.cloud/k",
+            "ftp://x/k",
+            "file:///etc/passwd",
+            "not a url",
+            "https://user:pw@app.maravilla.cloud/k",
+            "https://127.0.0.1/k",
+            "https://[::1]/k",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/k",
+            "https://localhost/k",
+            "https://db.internal/k",
+            "https://printer.local/k",
+            "https://a.localhost/k",
+        ] {
+            assert!(jwks_uri_problem(bad, false).is_some(), "{bad}");
+        }
+        // Dev mode allows a local plain-http server, not other schemes.
+        assert!(jwks_uri_problem("http://127.0.0.1:8080/k", true).is_none());
+        assert!(jwks_uri_problem("file:///etc/passwd", true).is_some());
+    }
+
+    #[test]
+    fn issuer_lists_are_checked_as_written() {
+        let props = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+        let good = props(serde_json::json!({ "trusted_token_issuers": [
+            { "issuer": "https://a", "jwks_uri": "https://a.example/k", "audience": "x", "allowed_roles": [] }
+        ]}));
+        assert!(validate_trusted_issuers(&good, false).is_ok());
+        assert!(validate_trusted_issuers(&Default::default(), false).is_ok());
+        let bad = props(serde_json::json!({ "trusted_token_issuers": [
+            { "issuer": "https://a", "jwks_uri": "https://169.254.169.254/k", "audience": "x" }
+        ]}));
+        assert!(validate_trusted_issuers(&bad, false).is_err());
+        assert!(validate_trusted_issuers(&bad, true).is_ok(), "dev mode");
+        let incomplete =
+            props(serde_json::json!({ "trusted_token_issuers": [{ "issuer": "https://a" }] }));
+        assert!(validate_trusted_issuers(&incomplete, false).is_err());
+        let wrong = props(serde_json::json!({ "trusted_token_issuers": "x" }));
+        assert!(validate_trusted_issuers(&wrong, false).is_err());
+    }
+}

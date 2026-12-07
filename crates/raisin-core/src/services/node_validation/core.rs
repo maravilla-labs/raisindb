@@ -175,6 +175,17 @@ impl<S: Storage> NodeValidator<S> {
 
         self.validate_node_type_exists(&node.node_type).await?;
 
+        // The repo auth config's token issuers are fetched by the engine: a
+        // key-set address must be https and not point inside the network.
+        // (Who may write the node at all is `rls_filter`'s operator rule.)
+        if node.node_type == "raisin:RepoAuthConfig" {
+            raisin_models::auth::validate_trusted_issuers(
+                &node.properties,
+                raisin_crypto::dev_mode(),
+            )
+            .map_err(raisin_error::Error::Validation)?;
+        }
+
         // ONE resolution, then: coerce, validate, stamp.
         let resolved = self
             .resolver

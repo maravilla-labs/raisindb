@@ -7536,6 +7536,7 @@ dependencies = [
  "raisin-audit",
  "raisin-binary",
  "raisin-context",
+ "raisin-crypto",
  "raisin-error",
  "raisin-events",
  "raisin-hlc",

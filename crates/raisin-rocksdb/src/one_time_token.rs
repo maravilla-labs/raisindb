@@ -253,24 +253,33 @@ impl OneTimeTokenStore {
 
     /// Record `token` as the one and only holder of its `token_id`.
     ///
-    /// `Ok(true)` when this call created it; `Ok(false)` when a token with that
+    /// `Ok(true)` when this call created it; `Ok(false)` when a node with that
     /// id already exists (used or not, expired or not, until pruned): the id IS
-    /// the thing being claimed once. Built for credentials that are redeemed
-    /// by a value the caller derives (the `jti` of a signed sign-in token) and
-    /// not looked up by hash. Any error means "not claimed": the caller must
-    /// refuse. Check-and-create is serialized in this process; the node path
-    /// is the same for every node of a cluster, so a lost race on another node
-    /// can at worst create the same node twice, never two different ones.
+    /// the thing being claimed once. Built for credentials redeemed by a value
+    /// the caller derives (the `jti` of a signed sign-in token), not looked up
+    /// by hash.
+    ///
+    /// Atomic in storage, not in this process: the create goes through the
+    /// transactional node insert, which reserves the path before checking it, so
+    /// of any number of concurrent creators of one path exactly one commits and
+    /// the others are refused. A refused create counts as "already claimed" when
+    /// the node is there afterwards; any other failure is an `Err` and the
+    /// caller must refuse (fail closed).
     pub async fn claim(&self, token: &OneTimeToken) -> Result<bool> {
-        static CLAIM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _guard = CLAIM_LOCK.lock().await;
-
-        let path = format!("{TOKENS_PATH}/{}", token.token_id);
-        if self.node_service().get_by_path(&path).await?.is_some() {
-            return Ok(false);
+        match self.create(token).await {
+            Ok(_) => Ok(true),
+            // Another creator holds the path reservation (its commit may not
+            // be visible yet): that claim is theirs, this one is refused.
+            Err(raisin_error::Error::Conflict(_)) => Ok(false),
+            Err(e) => {
+                let path = format!("{TOKENS_PATH}/{}", token.token_id);
+                if self.node_service().get_by_path(&path).await?.is_some() {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
         }
-        self.create(token).await?;
-        Ok(true)
     }
 
     /// Delete every token whose `expires_at` has passed.

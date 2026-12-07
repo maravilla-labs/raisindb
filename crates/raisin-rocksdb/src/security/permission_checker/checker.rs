@@ -41,6 +41,10 @@ impl<'a> PermissionChecker<'a> {
         if self.auth.is_system {
             return true;
         }
+        // The repo auth config names who may sign in: the operator's alone.
+        if node.node_type == "raisin:RepoAuthConfig" && operation != Operation::Read {
+            return false;
+        }
 
         let matching = self.find_matching_permissions(node);
 

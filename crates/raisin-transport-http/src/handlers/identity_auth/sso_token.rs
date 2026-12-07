@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
-use raisin_models::auth::TrustedTokenIssuer;
+use raisin_models::auth::{is_blocked_ip, jwks_uri_problem, TrustedTokenIssuer};
 use serde_json::Value;
 
 /// `typ` header of a sign-in token.
@@ -110,7 +110,9 @@ struct VerifyingKeyEntry {
 pub struct JwksCache {
     ttl: Duration,
     min_refetch: Duration,
-    client: reqwest::Client,
+    /// `Some(true)` allows plain http and local hosts (tests); `None` follows
+    /// the engine's dev mode.
+    relaxed: Option<bool>,
     sets: Mutex<HashMap<String, CachedKeys>>,
 }
 
@@ -122,19 +124,18 @@ impl Default for JwksCache {
 
 impl JwksCache {
     pub fn new(ttl: Duration, min_refetch: Duration) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(JWKS_FETCH_TIMEOUT)
-            // The key set is at the registered address or nowhere: a redirect
-            // would let that host send the engine somewhere else.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default();
         Self {
             ttl,
             min_refetch,
-            client,
+            relaxed: None,
             sets: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Fix the network policy instead of following the engine's dev mode.
+    pub fn relaxed(mut self, relaxed: bool) -> Self {
+        self.relaxed = Some(relaxed);
+        self
     }
 
     /// The process-wide cache the HTTP handler uses.
@@ -186,12 +187,45 @@ impl JwksCache {
     }
 
     async fn fetch(&self, uri: &str) -> Result<Vec<VerifyingKeyEntry>, Reject> {
-        let parsed = url::Url::parse(uri).map_err(|_| Reject::KeySetUnavailable)?;
-        if !matches!(parsed.scheme(), "https" | "http") {
-            return Err(Reject::KeySetUnavailable);
+        let relaxed = self.relaxed.unwrap_or_else(raisin_crypto::dev_mode);
+        let refuse = |why: &str| {
+            tracing::warn!(uri, why, "token exchange: key set not fetched");
+            Reject::KeySetUnavailable
+        };
+        // https only, no credentials, no local host names (dev mode relaxes
+        // this for a local test issuer).
+        if let Some(problem) = jwks_uri_problem(uri, relaxed) {
+            return Err(refuse(&problem));
         }
-        let resp = self
-            .client
+        let parsed = url::Url::parse(uri).map_err(|_| refuse("not a URL"))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| refuse("no host"))?
+            .to_string();
+        let port = parsed
+            .port_or_known_default()
+            .ok_or_else(|| refuse("no port"))?;
+
+        // Resolve here and judge EVERY address: a name that resolves anywhere
+        // private is refused whole, and the connection is pinned to the
+        // addresses just judged so a second lookup cannot answer differently.
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|_| refuse("host did not resolve"))?
+            .collect();
+        if addrs.is_empty() || (!relaxed && addrs.iter().any(|a| is_blocked_ip(a.ip()))) {
+            return Err(refuse("host resolves to a private or reserved address"));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(JWKS_FETCH_TIMEOUT)
+            // The key set is at the registered address or nowhere: a redirect
+            // would let that host send the engine somewhere else.
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &addrs)
+            .build()
+            .map_err(|_| refuse("no client"))?;
+
+        let resp = client
             .get(parsed)
             .header("accept", "application/json")
             .send()
@@ -515,7 +549,7 @@ mod tests {
         Fixture {
             key,
             issuers: vec![issuer(&uri)],
-            cache: JwksCache::default(),
+            cache: JwksCache::default().relaxed(true),
         }
     }
 
@@ -784,7 +818,7 @@ mod tests {
             &sign(&key, &header(), &claims()),
             "studio",
             &issuers,
-            &JwksCache::default(),
+            &JwksCache::default().relaxed(true),
             NOW,
         )
         .await;
@@ -794,7 +828,7 @@ mod tests {
             &sign(&key, &header(), &claims()),
             "studio",
             &issuers,
-            &JwksCache::default(),
+            &JwksCache::default().relaxed(true),
             NOW,
         )
         .await;
@@ -810,7 +844,7 @@ mod tests {
         let (uri, hits) = serve_jwks(body.clone()).await;
         let issuers = vec![issuer(&uri)];
         // No minimum between refetches here, to observe the rotation path.
-        let cache = JwksCache::new(JWKS_TTL, Duration::ZERO);
+        let cache = JwksCache::new(JWKS_TTL, Duration::ZERO).relaxed(true);
 
         let t1 = sign(&k1, &header(), &claims());
         for _ in 0..3 {
@@ -846,7 +880,7 @@ mod tests {
         let body = std::sync::Arc::new(Mutex::new(jwks(&[("k1", &k1)])));
         let (uri, hits) = serve_jwks(body).await;
         let issuers = vec![issuer(&uri)];
-        let cache = JwksCache::default();
+        let cache = JwksCache::default().relaxed(true);
         assert!(verify(
             &sign(&k1, &header(), &claims()),
             "studio",
@@ -872,12 +906,49 @@ mod tests {
         let body = std::sync::Arc::new(Mutex::new(jwks(&[("k1", &k1)])));
         let (uri, hits) = serve_jwks(body).await;
         let issuers = vec![issuer(&uri)];
-        let cache = JwksCache::new(Duration::from_millis(30), Duration::ZERO);
+        let cache = JwksCache::new(Duration::from_millis(30), Duration::ZERO).relaxed(true);
         let t = sign(&k1, &header(), &claims());
         assert!(verify(&t, "studio", &issuers, &cache, NOW).await.is_ok());
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(verify(&t, "studio", &issuers, &cache, NOW).await.is_ok());
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// The key-set address is the operator's, but the engine still must not be
+    /// walked into its own network through it.
+    #[tokio::test]
+    async fn key_set_addresses_inside_the_network_are_never_fetched() {
+        use std::sync::atomic::Ordering;
+        let k1 = signing_key(1);
+        let body = std::sync::Arc::new(Mutex::new(jwks(&[("k1", &k1)])));
+        let (local, hits) = serve_jwks(body).await; // http://127.0.0.1:port/jwks
+        let strict = JwksCache::default().relaxed(false);
+        let token = sign(&k1, &header(), &claims());
+        let port = local
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .trim_end_matches("/jwks")
+            .to_string();
+        for uri in [
+            local.clone(),                            // plain http
+            format!("https://127.0.0.1:{port}/jwks"), // loopback
+            format!("https://[::1]:{port}/jwks"),
+            "https://169.254.169.254/latest/meta-data".to_string(), // metadata
+            "https://10.0.0.1/jwks".to_string(),
+            "https://192.168.0.1/jwks".to_string(),
+            format!("https://localhost:{port}/jwks"), // name that means this machine
+            "https://user:pw@example.com/jwks".to_string(),
+            "file:///etc/passwd".to_string(),
+        ] {
+            let r = verify(&token, "studio", &[issuer(&uri)], &strict, NOW).await;
+            assert_eq!(r, Err(Reject::KeySetUnavailable), "{uri}");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "nothing reached the local server"
+        );
     }
 
     #[test]

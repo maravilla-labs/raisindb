@@ -28,6 +28,7 @@ sha2 = "0.10"
 hmac = "0.12"
 subtle = "2.5"
 base64 = { workspace = true }
+raisin-crypto = { path = "../raisin-crypto" }
 raisin-indexer = { version = "0.1.0", path = "../raisin-indexer" }
 raisin-rel = { version = "0.1.0", path = "../raisin-rel" }
 serde = { workspace = true, features = ["derive"] }

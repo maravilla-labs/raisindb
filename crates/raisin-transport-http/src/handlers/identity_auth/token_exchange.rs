@@ -82,6 +82,33 @@ fn jti_token_id(issuer: &str, jti: &str) -> (String, String) {
     (format!("sso-{}", &hash[..32]), hash)
 }
 
+/// Metadata key holding `{ "<issuer>": "<sub>" }` for the identity.
+const SUBJECTS_KEY: &str = "sso_subjects";
+
+/// Record `(issuer, sub)` on `identity` the first time, refuse a different
+/// `sub` from the same issuer afterwards.
+fn bind_subject(identity: &mut Identity, verified: &VerifiedToken) -> Result<(), &'static str> {
+    let entry = identity
+        .metadata
+        .entry(SUBJECTS_KEY.to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(map) = entry.as_object_mut() else {
+        // Someone wrote something else there: do not guess.
+        return Err("subject binding unreadable");
+    };
+    match map.get(&verified.issuer).and_then(|v| v.as_str()) {
+        Some(bound) if bound != verified.subject => Err("subject differs from the bound one"),
+        Some(_) => Ok(()),
+        None => {
+            map.insert(
+                verified.issuer.clone(),
+                serde_json::Value::String(verified.subject.clone()),
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Claim the token's `jti`. `false` when it was redeemed before.
 async fn claim_jti(
     store: &OneTimeTokenStore,
@@ -201,6 +228,14 @@ pub(super) async fn exchange(
             verified.email.clone(),
         ),
     };
+    // Bind the identity to the issuer's subject. Linking an EXISTING identity by
+    // email is the contract, but only the first subject an issuer ever used for
+    // it may use it again: a later token of the same issuer carrying this
+    // email with a different `sub` is refused like any other bad token.
+    if let Err(reason) = bind_subject(&mut identity, &verified) {
+        tracing::info!(repo, reason, "token exchange refused");
+        return Err(invalid_token());
+    }
     // The issuer vouches for the address (checked: `email_verified` was true).
     identity.email_verified = true;
     if identity.display_name.is_none() {
@@ -306,6 +341,36 @@ pub async fn token_exchange_for_repo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn verified(iss: &str, sub: &str) -> VerifiedToken {
+        VerifiedToken {
+            issuer: iss.into(),
+            subject: sub.into(),
+            email: "ada@example.com".into(),
+            name: None,
+            roles: vec![],
+            jti: "j".into(),
+            expires_at: 0,
+        }
+    }
+
+    #[test]
+    fn an_identity_is_bound_to_the_first_subject_of_an_issuer() {
+        let mut id = Identity::new("i".into(), "t".into(), "ada@example.com".into());
+        assert!(bind_subject(&mut id, &verified("https://a", "pw_1")).is_ok());
+        assert!(bind_subject(&mut id, &verified("https://a", "pw_1")).is_ok());
+        assert!(
+            bind_subject(&mut id, &verified("https://a", "pw_2")).is_err(),
+            "same email, other subject"
+        );
+        // Another issuer binds on its own.
+        assert!(bind_subject(&mut id, &verified("https://b", "x")).is_ok());
+        assert!(bind_subject(&mut id, &verified("https://b", "y")).is_err());
+        // A malformed binding is refused, not overwritten.
+        id.metadata
+            .insert(SUBJECTS_KEY.into(), serde_json::json!("junk"));
+        assert!(bind_subject(&mut id, &verified("https://a", "pw_1")).is_err());
+    }
 
     #[test]
     fn the_jti_record_is_stable_per_issuer_and_jti() {

@@ -388,3 +388,40 @@ async fn an_all_numeric_prefix_is_still_findable() -> Result<()> {
 
     Ok(())
 }
+
+/// A claim is atomic in storage: of many concurrent claims of one id exactly
+/// one wins, and a later claim sees it.
+#[tokio::test]
+async fn concurrent_claims_of_one_id_have_exactly_one_winner() -> Result<()> {
+    let (_dir, storage) = fixture(&[REPO]).await?;
+    let store = Arc::new(OneTimeTokenStore::new(storage.clone(), TENANT, REPO));
+
+    let mut tasks = Vec::new();
+    for i in 0..16 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            let t = token("sso-jti-one", &format!("{i:064x}"), 5);
+            store.claim(&t).await
+        }));
+    }
+    let mut winners = 0;
+    for task in tasks {
+        if task.await.unwrap()? {
+            winners += 1;
+        }
+    }
+    assert_eq!(winners, 1, "exactly one concurrent claim wins");
+    assert!(
+        !store
+            .claim(&token("sso-jti-one", &format!("{:064x}", 99), 5))
+            .await?
+    );
+
+    // Another id is its own claim.
+    assert!(
+        store
+            .claim(&token("sso-jti-two", &format!("{:064x}", 1), 5))
+            .await?
+    );
+    Ok(())
+}
