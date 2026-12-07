@@ -24,7 +24,7 @@
 #[cfg(feature = "storage-rocksdb")]
 use raisin_models::auth::AuthContext;
 #[cfg(feature = "storage-rocksdb")]
-use raisin_models::auth::RepoAuthConfig;
+use raisin_models::auth::{RepoAuthConfig, TrustedTokenIssuer};
 #[cfg(feature = "storage-rocksdb")]
 use raisin_models::nodes::properties::PropertyValue;
 
@@ -124,6 +124,52 @@ pub async fn resolve_repo_auth(state: &AppState, tenant_id: &str, repo: &str) ->
     }
 }
 
+/// The `trusted_token_issuers` of a `raisin:RepoAuthConfig` node's properties.
+///
+/// Lenient per entry: one that is not an object, or lacks `issuer`, `jwks_uri`
+/// or `audience`, is skipped (it can never match a token), so a malformed entry
+/// cannot take the others down. Entries with empty fields are skipped too.
+#[cfg(feature = "storage-rocksdb")]
+pub fn trusted_issuers_from_properties(
+    properties: &std::collections::HashMap<String, PropertyValue>,
+) -> Vec<TrustedTokenIssuer> {
+    let Some(PropertyValue::Array(items)) = properties.get("trusted_token_issuers") else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .filter_map(|v| serde_json::from_value::<TrustedTokenIssuer>(v).ok())
+        .filter(|e| !e.issuer.is_empty() && !e.jwks_uri.is_empty() && !e.audience.is_empty())
+        .collect()
+}
+
+/// The issuers the repo trusts for `POST /auth/{repo}/token-exchange`.
+///
+/// Empty when the repo has no config node, the node is of another type, the
+/// property is absent, or the read fails: the exchange is closed unless an
+/// operator opened it, and an unreadable config must not open it.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn resolve_trusted_issuers(
+    state: &AppState,
+    tenant_id: &str,
+    repo: &str,
+) -> Vec<TrustedTokenIssuer> {
+    let service = state.node_service_for_context(
+        tenant_id,
+        repo,
+        CONFIG_BRANCH,
+        CONFIG_WORKSPACE,
+        Some(AuthContext::system()),
+    );
+    match service.get_by_path(&format!("/config/repos/{repo}")).await {
+        Ok(Some(node)) if node.node_type == "raisin:RepoAuthConfig" => {
+            trusted_issuers_from_properties(&node.properties)
+        }
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +210,42 @@ mod tests {
                 "studio_member".to_string()
             ]
         );
+    }
+
+    #[cfg(feature = "storage-rocksdb")]
+    #[test]
+    fn trusted_issuers_are_read_leniently() {
+        let props: std::collections::HashMap<String, PropertyValue> = serde_json::from_value(
+            serde_json::json!({
+                "trusted_token_issuers": [
+                    {
+                        "issuer": "https://app.example.test",
+                        "jwks_uri": "https://app.example.test/jwks.json",
+                        "audience": "studio:acme",
+                        "allowed_roles": ["studio_admin", "studio_editor"]
+                    },
+                    "not an object",
+                    { "issuer": "https://x.test" },
+                    { "issuer": "", "jwks_uri": "https://x.test/j", "audience": "a" },
+                    { "issuer": "https://y.test", "jwks_uri": "https://y.test/j", "audience": "studio:y" }
+                ]
+            }),
+        )
+        .unwrap();
+        let got = trusted_issuers_from_properties(&props);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].audience, "studio:acme");
+        assert_eq!(got[0].allowed_roles, vec!["studio_admin", "studio_editor"]);
+        assert!(
+            got[1].allowed_roles.is_empty(),
+            "no roles listed grants none"
+        );
+
+        assert!(trusted_issuers_from_properties(&Default::default()).is_empty());
+        let wrong: std::collections::HashMap<String, PropertyValue> = serde_json::from_value(
+            serde_json::json!({ "trusted_token_issuers": "https://app.example.test" }),
+        )
+        .unwrap();
+        assert!(trusted_issuers_from_properties(&wrong).is_empty());
     }
 }

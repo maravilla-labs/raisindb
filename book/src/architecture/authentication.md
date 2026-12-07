@@ -101,6 +101,20 @@ raisin-auth = { path = "../raisin-auth", features = ["oidc"] }
 
 The HTTP transport exposes two endpoints per provider: one to start the OAuth2 flow (`GET /auth/oidc/{provider}`) and one to handle the callback (`GET /auth/oidc/{provider}/callback`). On successful callback, the strategy resolves the provider's user ID to a local `Identity`, creating one if it does not exist, and links the provider via `LinkedProvider`.
 
+### Trusted Token Exchange
+
+A repository can accept a sign-in token that an external issuer signed (for example a hosting control plane that signs its members into their Studio). `POST /auth/{repo}/token-exchange` with `{ "token": "<jws>" }` redeems it for the same session `POST /auth/{repo}/login` answers.
+
+The repo opts in with `trusted_token_issuers` on its `raisin:RepoAuthConfig` (`raisin:system:/config/repos/{repo}`): a list of `{ issuer, jwks_uri, audience, allowed_roles }`. Empty (the default) closes the exchange. A token is a compact JWS, header `{ "alg": "EdDSA", "kid", "typ": "maravilla-sso+jwt" }`, claims `iss`, `aud`, `sub`, `email`, `email_verified`, `repo`, `roles`, `iat`, `exp`, `jti`. It is accepted only when:
+
+1. the signature verifies strictly (Ed25519, `verify_strict`) against the key `kid` of the entry's JWKS (cached up to 10 minutes; an unknown `kid` refetches once, at most every 10 seconds);
+2. an entry has `issuer == iss` and `audience == aud`, and `repo` equals the path's repo;
+3. `exp - iat <= 120` and `iat - 30 <= now <= exp`;
+4. `email_verified` is `true`;
+5. its `jti` was not redeemed before (remembered until `exp + 60` s as a `raisin:OneTimeToken`).
+
+Every refusal is the same `401 INVALID_TOKEN`; the reason is only logged. The engine then finds the identity by email (or creates it, verified; `allow_registration` does not apply because the issuer vouches for the member), ensures its `raisin:User` node in the repo and **adds** `roles ∩ allowed_roles` to it. Roles granted in the repo are never removed.
+
 ### One-Time Token Strategy
 
 Short-lived tokens for specific purposes like email verification, password reset, or workspace invitations. These tokens are single-use and expire quickly, making them suitable for sensitive operations.
@@ -380,6 +394,7 @@ The `max_sessions_per_user` setting (default: 10) caps how many concurrent sessi
 | `POST` | `/auth/login` | Authenticate with credentials |
 | `POST` | `/auth/magic-link` | Request a magic link email |
 | `GET` | `/auth/magic-link/verify` | Verify a magic link token |
+| `POST` | `/auth/{repo}/token-exchange` | Sign in with a token a trusted issuer signed |
 | `GET` | `/auth/oidc/{provider}` | Start an OIDC authentication flow |
 | `GET` | `/auth/oidc/{provider}/callback` | Handle the OIDC provider callback |
 | `POST` | `/auth/refresh` | Exchange a refresh token for a new access token |

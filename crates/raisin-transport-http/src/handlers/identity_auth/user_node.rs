@@ -259,7 +259,7 @@ fn prop_str<'a>(node: &'a raisin_models::nodes::Node, key: &str) -> Option<&'a s
 /// ["studio_admin","studio_viewer"] and those must survive a rebind; a login
 /// must never downgrade a user to the default role set.
 #[cfg_attr(not(feature = "storage-rocksdb"), allow(dead_code))]
-fn union_roles(
+pub(super) fn union_roles(
     existing: &[raisin_models::nodes::properties::PropertyValue],
     default_roles: &[String],
 ) -> Option<Vec<raisin_models::nodes::properties::PropertyValue>> {

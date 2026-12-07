@@ -1,0 +1,540 @@
+//! `POST /auth/{repo}/token-exchange`: a token signed by a trusted issuer is
+//! redeemed for the same session `POST /auth/{repo}/login` answers.
+//!
+//! The issuer is a generated Ed25519 key whose public half is served as a JWKS
+//! from a local listener; the repo trusts it through `trusted_token_issuers` on
+//! `raisin:system:/config/repos/<repo>`.
+
+#![cfg(all(feature = "storage-rocksdb", not(feature = "s3")))]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use ed25519_dalek::{Signer, SigningKey};
+use raisin_models::auth::AuthContext;
+use raisin_models::nodes::properties::PropertyValue;
+use raisin_rocksdb::RocksDBStorage;
+use serde_json::{json, Value};
+
+use crate::support::{
+    create_repository, create_workspace, fresh_storage, register_node_type, send, TENANT,
+};
+
+const REPO: &str = "studio";
+const ISS: &str = "https://app.example.test";
+const AUD: &str = "studio:acme";
+const ACL: &str = "raisin:access_control";
+
+struct Env {
+    app: axum::Router,
+    storage: Arc<RocksDBStorage>,
+    key: SigningKey,
+    jwks_uri: String,
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn b64(v: &Value) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap())
+}
+
+fn sign(key: &SigningKey, header: &Value, claims: &Value) -> String {
+    let input = format!("{}.{}", b64(header), b64(claims));
+    let sig = key.sign(input.as_bytes());
+    format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+}
+
+fn header() -> Value {
+    json!({ "alg": "EdDSA", "kid": "k1", "typ": "maravilla-sso+jwt" })
+}
+
+fn claims(email: &str, roles: &[&str]) -> Value {
+    let iat = now();
+    json!({
+        "iss": ISS, "aud": AUD, "sub": "pw_test", "email": email,
+        "email_verified": true, "name": "Ada Lovelace", "repo": REPO,
+        "roles": roles, "iat": iat, "exp": iat + 60,
+        "jti": nanoid::nanoid!(22),
+    })
+}
+
+async fn serve_jwks(key: &SigningKey) -> String {
+    let doc = json!({ "keys": [{
+        "kty": "OKP", "crv": "Ed25519", "kid": "k1", "use": "sig",
+        "x": URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
+    }]})
+    .to_string();
+    let app = axum::Router::new().route(
+        "/jwks.json",
+        axum::routing::get(move || {
+            let doc = doc.clone();
+            async move { ([("content-type", "application/json")], doc) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/jwks.json")
+}
+
+fn issuer_entry(jwks_uri: &str) -> PropertyValue {
+    serde_json::from_value(json!({
+        "issuer": ISS, "jwks_uri": jwks_uri, "audience": AUD,
+        "allowed_roles": ["studio_admin", "studio_editor", "studio_viewer"],
+    }))
+    .unwrap()
+}
+
+async fn env(label: &str, trust: bool) -> Env {
+    let storage = fresh_storage(label);
+    let auth = Arc::new(raisin_rocksdb::AuthService::new(
+        raisin_rocksdb::AdminUserStore::new(storage.db().clone()),
+        "http-token-exchange-jwt-secret".to_string(),
+    ));
+    let bin = Arc::new(raisin_binary::FilesystemBinaryStorage::new(
+        "./.data/uploads",
+        Some("/files".into()),
+    ));
+    let audit = Arc::new(storage.audit_repository());
+    let adapter = Arc::new(raisin_core::RepoAuditAdapter::new(audit.clone()));
+    let ws_svc =
+        Arc::new(raisin_core::services::workspace_service::WorkspaceService::new(storage.clone()));
+    let (app, _state) = raisin_transport_http::router_with_bin_and_audit(
+        storage.clone(),
+        ws_svc,
+        bin,
+        audit,
+        adapter,
+        false,
+        false,
+        "0.0.0-test".to_string(),
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(storage.clone()),
+        Some(auth),
+        None,
+        None,
+        None,
+    );
+    create_repository(&app, REPO, "main").await;
+    // A bare test repo has none of the engine's global node types or system
+    // workspaces: give it the few the sign-in touches.
+    for node_type in [
+        "raisin:Folder",
+        "raisin:AclFolder",
+        "raisin:RepoAuthConfig",
+        "raisin:User",
+        "raisin:OneTimeToken",
+    ] {
+        register_node_type(&storage, REPO, "main", node_type).await;
+    }
+    for ws in ["raisin:system", ACL] {
+        create_workspace(&app, REPO, ws).await;
+    }
+
+    let key = SigningKey::from_bytes(&[42u8; 32]);
+    let jwks_uri = serve_jwks(&key).await;
+    if trust {
+        let mut props = HashMap::new();
+        props.insert(
+            "trusted_token_issuers".to_string(),
+            PropertyValue::Array(vec![issuer_entry(&jwks_uri)]),
+        );
+        props.insert("repo_id".to_string(), PropertyValue::String(REPO.into()));
+        let node = raisin_models::nodes::Node {
+            name: REPO.to_string(),
+            node_type: "raisin:RepoAuthConfig".to_string(),
+            properties: props,
+            ..Default::default()
+        };
+        raisin_core::services::node_service::NodeService::new_with_context(
+            storage.clone(),
+            TENANT.to_string(),
+            REPO.to_string(),
+            "main".to_string(),
+            "raisin:system".to_string(),
+        )
+        .with_auth(AuthContext::system())
+        .add_deep_node("/config/repos", node)
+        .await
+        .expect("write the repo auth config");
+    }
+    Env {
+        app,
+        storage,
+        key,
+        jwks_uri,
+    }
+}
+
+fn exchange_request(repo: &str, body: Vec<u8>) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(format!("/auth/{repo}/token-exchange"))
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn exchange(env: &Env, token: &str) -> (StatusCode, Value) {
+    let (status, text) = send(
+        &env.app,
+        exchange_request(
+            REPO,
+            serde_json::to_vec(&json!({ "token": token })).unwrap(),
+        ),
+    )
+    .await;
+    (
+        status,
+        without_timestamp(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+    )
+}
+
+/// Error bodies carry the time they were made; everything else must be equal.
+fn without_timestamp(mut body: Value) -> Value {
+    if let Some(o) = body.as_object_mut() {
+        o.remove("timestamp");
+    }
+    body
+}
+
+async fn me(env: &Env, access_token: &str) -> Value {
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/auth/{REPO}/me"))
+        .header("authorization", format!("Bearer {access_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, text) = send(&env.app, req).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Roles on the user node at `home` (the path the sign-in answered with).
+async fn user_roles(env: &Env, home: &str) -> Vec<String> {
+    let node = raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        ACL.to_string(),
+    )
+    .with_auth(AuthContext::system())
+    .get_by_path(home)
+    .await
+    .unwrap()
+    .expect("user node");
+    match node.properties.get("roles") {
+        Some(PropertyValue::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                PropertyValue::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        other => panic!("no roles on the user node: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_valid_token_signs_the_member_in_and_adds_the_allowed_roles() {
+    let env = env("sso-happy", true).await;
+    let token = sign(
+        &env.key,
+        &header(),
+        &claims("Ada@Example.com", &["studio_admin", "not_allowed"]),
+    );
+    let (status, body) = exchange(&env, &token).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The same answer shape as /auth/{repo}/login.
+    assert_eq!(body["token_type"], "Bearer");
+    assert!(body["access_token"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(body["refresh_token"]
+        .as_str()
+        .is_some_and(|t| !t.is_empty()));
+    assert!(body["expires_at"].as_i64().unwrap() > now());
+    assert_eq!(body["identity"]["email"], "ada@example.com");
+    assert_eq!(body["identity"]["email_verified"], true);
+    assert!(body["identity"]["home"]
+        .as_str()
+        .is_some_and(|h| h.contains("/users/internal/")));
+
+    // Registration is closed on this repo (no allow_registration) and the
+    // member was still created; the session works and carries the role.
+    let home = body["identity"]["home"].as_str().unwrap();
+    let roles = user_roles(&env, home).await;
+    assert!(roles.contains(&"studio_admin".to_string()), "{roles:?}");
+    assert!(
+        roles.contains(&"authenticated_user".to_string()),
+        "{roles:?}"
+    );
+    assert!(!roles.contains(&"not_allowed".to_string()), "{roles:?}");
+    let who = me(&env, body["access_token"].as_str().unwrap()).await;
+    assert_eq!(who["email"], "ada@example.com", "{who}");
+}
+
+#[tokio::test]
+async fn a_token_is_redeemed_once() {
+    let env = env("sso-replay", true).await;
+    let token = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_editor"]),
+    );
+    assert_eq!(exchange(&env, &token).await.0, StatusCode::OK);
+    let (status, body) = exchange(&env, &token).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "INVALID_TOKEN", "{body}");
+}
+
+#[tokio::test]
+async fn roles_are_added_never_removed() {
+    let env = env("sso-roles", true).await;
+    let first = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_admin"]),
+    );
+    let (status, first_body) = exchange(&env, &first).await;
+    assert_eq!(status, StatusCode::OK, "{first_body}");
+    let home = first_body["identity"]["home"].as_str().unwrap().to_string();
+    // A later sign-in with a lower role must not take the admin role away.
+    let second = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_viewer"]),
+    );
+    assert_eq!(exchange(&env, &second).await.0, StatusCode::OK);
+    let roles = user_roles(&env, &home).await;
+    assert!(roles.contains(&"studio_admin".to_string()), "{roles:?}");
+    assert!(roles.contains(&"studio_viewer".to_string()), "{roles:?}");
+}
+
+#[tokio::test]
+async fn an_existing_identity_is_found_by_email() {
+    let env = env("sso-existing", true).await;
+    let a = exchange(
+        &env,
+        &sign(
+            &env.key,
+            &header(),
+            &claims("ada@example.com", &["studio_editor"]),
+        ),
+    )
+    .await;
+    let b = exchange(
+        &env,
+        &sign(
+            &env.key,
+            &header(),
+            &claims("ADA@example.com", &["studio_editor"]),
+        ),
+    )
+    .await;
+    assert_eq!(a.0, StatusCode::OK);
+    assert_eq!(b.0, StatusCode::OK);
+    assert_eq!(
+        a.1["identity"]["identity_id"],
+        b.1["identity"]["identity_id"]
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_identity_is_refused() {
+    let env = env("sso-disabled", true).await;
+    let a = exchange(
+        &env,
+        &sign(
+            &env.key,
+            &header(),
+            &claims("ada@example.com", &["studio_editor"]),
+        ),
+    )
+    .await;
+    assert_eq!(a.0, StatusCode::OK);
+    let identities = raisin_rocksdb::repositories::IdentityRepository::new(
+        env.storage.db().clone(),
+        env.storage.operation_capture().clone(),
+    );
+    let mut identity = identities
+        .find_by_email(TENANT, "ada@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    identity.is_active = false;
+    identities.upsert(TENANT, &identity, "test").await.unwrap();
+
+    let (status, body) = exchange(
+        &env,
+        &sign(
+            &env.key,
+            &header(),
+            &claims("ada@example.com", &["studio_editor"]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "INVALID_TOKEN");
+}
+
+/// Every way a token can be wrong answers with the identical 401.
+#[tokio::test]
+async fn every_refusal_is_the_same_401() {
+    let env = env("sso-refusals", true).await;
+    let other = SigningKey::from_bytes(&[43u8; 32]);
+    let t = now();
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut c = claims("ada@example.com", &["studio_admin"]);
+        f(&mut c);
+        sign(&env.key, &header(), &c)
+    };
+    let tokens: Vec<(&str, String)> = vec![
+        ("garbage", "not a token".to_string()),
+        (
+            "forged signature",
+            sign(
+                &other,
+                &header(),
+                &claims("ada@example.com", &["studio_admin"]),
+            ),
+        ),
+        (
+            "wrong typ",
+            sign(
+                &env.key,
+                &json!({"alg":"EdDSA","kid":"k1","typ":"JWT"}),
+                &claims("ada@example.com", &["studio_admin"]),
+            ),
+        ),
+        (
+            "wrong alg",
+            sign(
+                &env.key,
+                &json!({"alg":"HS256","kid":"k1","typ":"maravilla-sso+jwt"}),
+                &claims("ada@example.com", &["studio_admin"]),
+            ),
+        ),
+        (
+            "unknown kid",
+            sign(
+                &env.key,
+                &json!({"alg":"EdDSA","kid":"zzz","typ":"maravilla-sso+jwt"}),
+                &claims("ada@example.com", &["studio_admin"]),
+            ),
+        ),
+        (
+            "wrong issuer",
+            with(&|c| c["iss"] = json!("https://evil.test")),
+        ),
+        (
+            "wrong audience",
+            with(&|c| c["aud"] = json!("studio:other")),
+        ),
+        ("wrong repo", with(&|c| c["repo"] = json!("shop"))),
+        ("too long lived", with(&|c| c["exp"] = json!(t + 500))),
+        (
+            "expired",
+            with(&|c| {
+                c["iat"] = json!(t - 200);
+                c["exp"] = json!(t - 100);
+            }),
+        ),
+        (
+            "from the future",
+            with(&|c| {
+                c["iat"] = json!(t + 300);
+                c["exp"] = json!(t + 360);
+            }),
+        ),
+        (
+            "unverified email",
+            with(&|c| c["email_verified"] = json!(false)),
+        ),
+    ];
+    let mut bodies = Vec::new();
+    for (what, token) in &tokens {
+        let (status, body) = exchange(&env, token).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
+        assert_eq!(body["code"], "INVALID_TOKEN", "{what}: {body}");
+        bodies.push(body);
+    }
+    assert!(
+        bodies.windows(2).all(|w| w[0] == w[1]),
+        "bodies differ: {bodies:?}"
+    );
+
+    // Bodies that are not `{ "token": ... }` are the same refusal.
+    for raw in [
+        b"".to_vec(),
+        b"{".to_vec(),
+        b"{}".to_vec(),
+        br#"{"token":5}"#.to_vec(),
+    ] {
+        let (status, text) = send(&env.app, exchange_request(REPO, raw)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
+        assert_eq!(
+            without_timestamp(serde_json::from_str::<Value>(&text).unwrap()),
+            bodies[0]
+        );
+    }
+
+    // None of them created an account.
+    let identities = raisin_rocksdb::repositories::IdentityRepository::new(
+        env.storage.db().clone(),
+        env.storage.operation_capture().clone(),
+    );
+    assert!(identities
+        .find_by_email(TENANT, "ada@example.com")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_repo_that_trusts_nobody_refuses() {
+    let env = env("sso-closed", false).await;
+    let token = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_admin"]),
+    );
+    let (status, body) = exchange(&env, &token).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "INVALID_TOKEN");
+    let _ = &env.jwks_uri;
+}
+
+#[tokio::test]
+async fn a_token_for_the_repo_is_refused_on_another_repo_path() {
+    let env = env("sso-path", true).await;
+    create_repository(&env.app, "shop", "main").await;
+    let token = sign(
+        &env.key,
+        &header(),
+        &claims("ada@example.com", &["studio_admin"]),
+    );
+    let (status, text) = send(
+        &env.app,
+        exchange_request(
+            "shop",
+            serde_json::to_vec(&json!({ "token": token })).unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
+}

@@ -48,6 +48,9 @@ percent-encoding = "2.3.2"
 urlencoding = "2.1"
 url = { workspace = true }
 base64 = { workspace = true }
+# Strict Ed25519 (`verify_strict`) for the sign-in token exchange.
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
 serde_yaml = "0.9.34"
 tracing = "0.1.41"
 chrono = { workspace = true }
@@ -86,7 +89,6 @@ rocksdb = "0.24.0"
 # crate, so this is not a cycle.
 raisin-transport-ws = { path = "../raisin-transport-ws" }
 parking_lot = "0.12"
-sha2 = "0.10"
 
 [features]
 default = ["fs", "storage-rocksdb"]

@@ -28,6 +28,28 @@ fn default_roles() -> Vec<String> {
     vec!["authenticated_user".to_string()]
 }
 
+/// An external issuer whose signed sign-in tokens this repository accepts at
+/// `POST /auth/{repo}/token-exchange` (e.g. the hosting control plane signing
+/// its members into their Studio).
+///
+/// An entry is only ever written by an operator (management API) and is what
+/// the exchange trusts: a token is redeemed only when its `iss` equals
+/// [`issuer`](Self::issuer) and its `aud` equals [`audience`](Self::audience),
+/// and its signature verifies against the keys published at
+/// [`jwks_uri`](Self::jwks_uri).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrustedTokenIssuer {
+    /// Must equal the token's `iss`.
+    pub issuer: String,
+    /// Where the issuer publishes its Ed25519 public keys (a JWKS document).
+    pub jwks_uri: String,
+    /// Must equal the token's `aud`.
+    pub audience: String,
+    /// The only roles a token may grant; any other role it names is dropped.
+    #[serde(default)]
+    pub allowed_roles: Vec<String>,
+}
+
 /// Repository-level authentication configuration.
 ///
 /// Controls authentication behavior for a specific repository,
@@ -79,6 +101,12 @@ pub struct RepoAuthConfig {
     /// Example: ["http://localhost:5173", "https://app.example.com"]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors_allowed_origins: Vec<String>,
+
+    /// Issuers whose sign-in tokens the repo accepts at
+    /// `POST /auth/{repo}/token-exchange`. Empty (the default) means the
+    /// exchange is closed for this repo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_token_issuers: Vec<TrustedTokenIssuer>,
 }
 
 impl Default for RepoAuthConfig {
@@ -92,6 +120,7 @@ impl Default for RepoAuthConfig {
             welcome_message: None,
             anonymous_enabled: None,
             cors_allowed_origins: Vec::new(),
+            trusted_token_issuers: Vec::new(),
         }
     }
 }

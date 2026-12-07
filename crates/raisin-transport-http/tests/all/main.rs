@@ -44,6 +44,7 @@ mod http_scoped_api_keys;
 mod http_secrets;
 mod http_smoke;
 mod http_snapshot_branches;
+mod http_token_exchange;
 mod mcp_oauth_flow;
 mod support;
 mod translation_commands_parity;

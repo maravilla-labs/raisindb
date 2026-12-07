@@ -17,6 +17,7 @@
 //! - `GET /auth/{repo}/magic-link/verify` - Verify a repo-scoped magic link token
 //! - `GET /auth/oidc/{provider}` - Start OIDC flow
 //! - `GET /auth/oidc/{provider}/callback` - OIDC callback
+//! - `POST /auth/{repo}/token-exchange` - Sign in with a token a trusted issuer signed
 //! - `POST /auth/refresh` - Refresh tokens
 //! - `POST /auth/logout` - Revoke session
 //!
@@ -42,6 +43,9 @@ mod profile;
 pub mod repo_auth_config;
 mod session;
 mod sessions;
+mod sso_token;
+#[cfg(feature = "storage-rocksdb")]
+mod token_exchange;
 mod types;
 pub mod user_node;
 
@@ -83,6 +87,9 @@ pub use profile::{get_me, get_me_for_repo, get_providers, get_providers_for_repo
 
 #[cfg(feature = "storage-rocksdb")]
 pub use session::refresh_token;
+
+#[cfg(feature = "storage-rocksdb")]
+pub use token_exchange::token_exchange_for_repo;
 
 #[cfg(feature = "storage-rocksdb")]
 pub use sessions::{list_sessions, logout, revoke_session};

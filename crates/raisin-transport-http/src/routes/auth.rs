@@ -123,6 +123,12 @@ pub(crate) fn auth_routes(state: &AppState) -> Router<AppState> {
             "/auth/{repo}/login",
             post(crate::handlers::identity_auth::login_for_repo),
         )
+        // Sign in with a token a trusted issuer signed (`trusted_token_issuers`
+        // of the repo's `raisin:RepoAuthConfig`). Unauthenticated by design.
+        .route(
+            "/auth/{repo}/token-exchange",
+            post(crate::handlers::identity_auth::token_exchange_for_repo),
+        )
         .route(
             "/auth/{repo}/refresh",
             post(crate::handlers::identity_auth::refresh_token),

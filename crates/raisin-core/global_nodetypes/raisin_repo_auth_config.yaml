@@ -62,4 +62,16 @@ properties:
     title: CORS Allowed Origins
     description: Allowed origins for cross-origin requests to auth endpoints
     default: []
+
+  - name: trusted_token_issuers
+    type: Array
+    required: false
+    title: Trusted Token Issuers
+    description: >-
+      Issuers whose signed sign-in tokens POST /auth/{repo}/token-exchange
+      accepts. Each entry is an object { issuer, jwks_uri, audience,
+      allowed_roles }: the token's iss and aud must equal issuer and audience,
+      its Ed25519 signature must verify against the keys at jwks_uri, and only
+      roles listed in allowed_roles are granted. Empty closes the exchange.
+    default: []
 allowed_children: []
