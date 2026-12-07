@@ -10,6 +10,7 @@
 //! - `SpatialKnnScan` - k nearest neighbors to a point
 
 use super::helpers::{get_locales_to_use, resolve_node_for_locale};
+use super::index_recheck::still_readable;
 use super::node_to_row::node_to_row;
 use crate::physical_plan::executor::{ExecutionContext, ExecutionError, RowStream};
 use crate::physical_plan::operators::PhysicalPlan;
@@ -183,10 +184,16 @@ pub async fn execute_spatial_distance_scan<
 
                 let node = if let Some(ref auth) = ctx_clone.auth_context {
                     let scope = PermissionScope::new(&workspace, &branch);
-                    match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&max_revision)).await {
+                    let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&max_revision)).await {
                         Some(n) => n,
                         None => continue,
+                    };
+                    // The distance comes from the index entry, not the row: a
+                    // geometry the grant hides must neither match nor measure.
+                    if !still_readable(&filtered, &property_name) {
+                        continue;
                     }
+                    filtered
                 } else {
                     node
                 };
@@ -325,10 +332,16 @@ pub async fn execute_spatial_knn_scan<S: Storage + 'static>(
 
                 let node = if let Some(ref auth) = ctx_clone.auth_context {
                     let scope = PermissionScope::new(&workspace, &branch);
-                    match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&max_revision)).await {
+                    let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&max_revision)).await {
                         Some(n) => n,
                         None => continue,
+                    };
+                    // The distance comes from the index entry, not the row: a
+                    // geometry the grant hides must neither match nor measure.
+                    if !still_readable(&filtered, &property_name) {
+                        continue;
                     }
+                    filtered
                 } else {
                     node
                 };

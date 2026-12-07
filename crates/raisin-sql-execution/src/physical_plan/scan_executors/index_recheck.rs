@@ -74,6 +74,95 @@ pub(crate) fn json_member_equals(node: &Node, key: &str, expected: &str) -> bool
     }
 }
 
+/// The top-level property a (possibly nested or wildcard) property path lives
+/// in: `venue.geo` and `stops[].geo` are inside `venue` / `stops`. Row-level
+/// security filters fields at this level (`fields` / `except_fields` name
+/// top-level properties), so this is the key whose presence decides whether
+/// the caller may see anything the path addresses.
+pub(crate) fn top_level_key(path: &str) -> &str {
+    let end = path.find(['.', '[']).unwrap_or(path.len());
+    &path[..end]
+}
+
+/// Is the property an index answered for still READABLE on the node as the
+/// caller sees it (after row-level security filtered its fields)?
+///
+/// An index is built from the WHOLE node; a grant's `fields` /
+/// `except_fields` hide properties only on the row. A scan that serves a
+/// predicate from the index (and so drops it from the residual filter) must
+/// therefore not emit a row whose matching property the caller may not read:
+/// on the filtered row that property is absent, the predicate the residual
+/// filter would have evaluated is not true, and emitting the row would answer
+/// "this hidden value matches" — an existence oracle on the hidden field.
+///
+/// A pseudo-property (`__node_type`, `__created_at`, ...) is part of the node
+/// record, which field filtering never removes.
+pub(crate) fn still_readable(node: &Node, property_path: &str) -> bool {
+    is_pseudo_property(property_path) || node.properties.contains_key(top_level_key(property_path))
+}
+
+/// Did row-level security remove a property from `before` that a content
+/// index (full-text, vector) could have been built from?
+///
+/// Those indexes keep one document per node, made from many properties, and
+/// cannot say WHICH property a hit came from. A hit on a node whose filtered
+/// view lost such a property may have matched on the hidden text, so it is
+/// dropped (fail closed). Scalars (numbers, booleans, dates, null) carry no
+/// text a content index reads and do not count.
+pub(crate) fn masked_content(before: &Node, after: &Node) -> bool {
+    use raisin_models::nodes::properties::PropertyValue;
+    before.properties.iter().any(|(key, value)| {
+        !after.properties.contains_key(key)
+            && !matches!(
+                value,
+                PropertyValue::Null
+                    | PropertyValue::Boolean(_)
+                    | PropertyValue::Integer(_)
+                    | PropertyValue::Float(_)
+                    | PropertyValue::Decimal(_)
+                    | PropertyValue::Date(_)
+            )
+    })
+}
+
+/// The text of every property row-level security removed from `before`
+/// (every string inside it, nested ones included): what a full-text hit on
+/// the node could have matched that the caller may not read.
+pub(crate) fn masked_texts(before: &Node, after: &Node) -> Vec<String> {
+    fn strings(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(s) => out.push(s.clone()),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (key, value) in &before.properties {
+        if after.properties.contains_key(key) {
+            continue;
+        }
+        if let Ok(json) = serde_json::to_value(value) {
+            strings(&json, &mut out);
+        }
+    }
+    out
+}
+
+/// May a full-text hit on this node be shown to a caller whose field filter
+/// turned `before` into `after`? Only when the query cannot have matched
+/// through the text that filter hid (`raisin_indexer::query_may_match_text`).
+pub(crate) fn lexical_hit_readable(
+    before: &Node,
+    after: &Node,
+    query: &str,
+    language: &str,
+) -> bool {
+    let hidden = masked_texts(before, after);
+    let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+    !raisin_indexer::query_may_match_text(query, language, &hidden)
+}
+
 /// Is the node's timestamp the one the entry was written for? A node without
 /// the timestamp cannot own an entry for it.
 fn micros_match(at: Option<chrono::DateTime<chrono::Utc>>, value: &str) -> bool {
@@ -127,6 +216,50 @@ mod tests {
         assert!(json_member_equals(&n, "n", "5"));
         assert!(!json_member_equals(&n, "gone", "null"));
         assert!(!json_member_equals(&n, "missing", "x"));
+    }
+
+    #[test]
+    fn a_property_hidden_by_field_filtering_is_not_readable() {
+        use raisin_models::nodes::properties::PropertyValue;
+        let mut n = node();
+        n.properties
+            .insert("visible".into(), PropertyValue::String("x".into()));
+        assert!(still_readable(&n, "visible"));
+        assert!(!still_readable(&n, "hidden"));
+        assert!(!still_readable(&n, "hidden.geo"));
+        assert!(!still_readable(&n, "hidden[].geo"));
+        assert!(still_readable(&n, "visible.geo"));
+        assert!(still_readable(&n, "__node_type"));
+        assert_eq!(top_level_key("stops[].geo"), "stops");
+        assert_eq!(top_level_key("venue.geo"), "venue");
+        assert_eq!(top_level_key("plain"), "plain");
+    }
+
+    #[test]
+    fn masked_content_counts_text_but_not_scalars() {
+        use raisin_models::nodes::properties::PropertyValue;
+        let mut before = node();
+        before
+            .properties
+            .insert("email".into(), PropertyValue::String("a@b.test".into()));
+        before
+            .properties
+            .insert("price".into(), PropertyValue::Integer(5));
+        before
+            .properties
+            .insert("title".into(), PropertyValue::String("t".into()));
+        let mut after = before.clone();
+        assert!(!masked_content(&before, &after));
+        after.properties.remove("price");
+        assert!(
+            !masked_content(&before, &after),
+            "a hidden number is no text"
+        );
+        after.properties.remove("email");
+        assert!(
+            masked_content(&before, &after),
+            "a hidden string may be what matched"
+        );
     }
 
     #[test]

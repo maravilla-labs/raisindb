@@ -12,6 +12,7 @@
 
 use super::batch_fetch::{chunk_len, fetch_nodes, per_locale};
 use super::helpers::{get_locales_to_use, resolve_node_for_locale};
+use super::index_recheck::still_readable;
 use super::node_to_row::{node_to_row, node_to_row_owned};
 use super::{SCAN_COUNT_CEILING, SCAN_TIME_LIMIT, TIME_CHECK_INTERVAL};
 use crate::physical_plan::eval::eval_expr;
@@ -291,10 +292,19 @@ pub async fn execute_compound_index_scan<S: Storage + 'static>(
 
                 let node = if let Some(ref auth) = ctx_clone.auth_context {
                     let scope = PermissionScope::new(&workspace, &branch);
-                    match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, ctx_clone.max_revision.as_ref()).await {
+                    let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, ctx_clone.max_revision.as_ref()).await {
                         Some(n) => n,
                         None => continue,
+                    };
+                    // The planner dropped every equality this index matched
+                    // from the residual filter, so nothing above re-checks it.
+                    // On the caller's row a property the grant hides is absent
+                    // and such an equality is not true: the index must not
+                    // answer it either (no existence oracle on a hidden field).
+                    if !equality_columns.iter().all(|(prop, _, _)| still_readable(&filtered, prop)) {
+                        continue;
                     }
+                    filtered
                 } else {
                     node
                 };

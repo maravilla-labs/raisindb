@@ -370,7 +370,9 @@ async fn count_by_property_with_rls<S: Storage + 'static>(
                 max_revision.as_ref(),
             )
             .await
-            .is_some();
+            // Counted only when the caller may read the property counted on:
+            // a COUNT over a hidden field is the same oracle as its rows.
+            .is_some_and(|n| super::index_recheck::still_readable(&n, property_name));
             if visible {
                 count += 1;
             }

@@ -33,6 +33,7 @@ mod dml_index_and_predicate_maintenance;
 mod editorial_order_tests;
 mod group_by_json_extraction;
 mod hash_join_integration_tests;
+mod hidden_field_index_oracle;
 mod hybrid_search_query_embedder;
 mod hybrid_search_workspace;
 mod immutable_nodetype_dml_test;

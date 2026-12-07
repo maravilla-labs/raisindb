@@ -15,4 +15,5 @@ mod search;
 mod types;
 mod utils;
 
+pub use language::query_may_match_text;
 pub use types::{BatchIndexContext, TantivyIndexingEngine};

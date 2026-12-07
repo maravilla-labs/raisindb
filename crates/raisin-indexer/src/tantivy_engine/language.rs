@@ -132,10 +132,114 @@ pub(crate) fn register_analyzers(index: &Index) -> Result<()> {
     Ok(())
 }
 
+/// Could the full-text `query` (Tantivy query syntax) have matched through
+/// any of `texts`?
+///
+/// For a hit on a node whose row-level view lost some text to a field filter
+/// (`fields` / `except_fields`): the index document holds the node's WHOLE
+/// text and cannot say which property a term came from, so the hit may have
+/// matched through the hidden part — and returning it would answer "the
+/// hidden text contains this word". Decided by analysing the query and the
+/// texts exactly as the index does (the base chain, and the stemmed chain of
+/// `language` when it has one): a shared term means it could have.
+///
+/// Syntax that matches more than exact terms (prefix/wildcard, fuzzy, regex,
+/// ranges, field names, boosts) or excludes terms (`-term`, `NOT`) cannot be
+/// decided term by term, so it answers `true` whenever there is any text.
+pub fn query_may_match_text(query: &str, language: &str, texts: &[&str]) -> bool {
+    use std::collections::HashSet;
+    use tantivy::tokenizer::TokenStream;
+
+    if texts.iter().all(|t| t.trim().is_empty()) {
+        return false;
+    }
+    let undecidable = query.contains(['*', '?', '~', '/', ':', '^', '[', '{'])
+        || query
+            .split_whitespace()
+            .any(|w| w == "NOT" || (w.starts_with('-') && w.len() > 1));
+    if undecidable {
+        return true;
+    }
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|w| *w != "AND" && *w != "OR")
+        .collect();
+    let query_text = words.join(" ");
+
+    let mut analyzers = vec![base_chain().build()];
+    if let Some(stemmer) = get_stemmer_language(language) {
+        analyzers.push(base_chain().filter(Stemmer::new(stemmer)).build());
+    }
+    for analyzer in analyzers.iter_mut() {
+        let mut terms = HashSet::new();
+        {
+            let mut stream = analyzer.token_stream(&query_text);
+            while stream.advance() {
+                terms.insert(stream.token().text.clone());
+            }
+        }
+        if terms.is_empty() {
+            continue;
+        }
+        for text in texts {
+            let mut stream = analyzer.token_stream(text);
+            while stream.advance() {
+                if terms.contains(&stream.token().text) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tantivy::tokenizer::TokenStream;
+
+    #[test]
+    fn a_query_term_in_the_text_may_match_it() {
+        assert!(query_may_match_text(
+            "secret",
+            "en",
+            &["alpha-secret-payload"]
+        ));
+        assert!(query_may_match_text(
+            "zebracorn AND Secret",
+            "en",
+            &["the SECRET"]
+        ));
+        // Stemmed: the index matches "reports" to "report" in English.
+        assert!(query_may_match_text("reports", "en", &["one report"]));
+        assert!(!query_may_match_text(
+            "zebracorn",
+            "en",
+            &["alpha-secret-payload"]
+        ));
+        assert!(!query_may_match_text(
+            "zebracorn OR other",
+            "en",
+            &["alpha-secret-payload"]
+        ));
+        assert!(!query_may_match_text("secret", "en", &[]));
+    }
+
+    #[test]
+    fn syntax_that_is_not_a_plain_term_is_never_decided_as_safe() {
+        for q in [
+            "sec*",
+            "secre~1",
+            "/sec.*/",
+            "content:secret",
+            "secret^2",
+            "[a TO z]",
+            "zebracorn -secret",
+            "zebracorn NOT x",
+        ] {
+            assert!(query_may_match_text(q, "en", &["anything"]), "{q}");
+        }
+    }
 
     fn analyze(analyzer: &mut TextAnalyzer, text: &str) -> Vec<String> {
         let mut stream = analyzer.token_stream(text);

@@ -46,6 +46,15 @@ use super::vector_of::{resolve_source, stored_vector_for_partition};
 use super::LENGTH_PRIOR;
 use super::{SEARCH_LEG_CAP, SEARCH_OVERFETCH};
 
+/// What made a search hit, for the content check after the field filter.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum HitSource<'a> {
+    /// Only the lexical leg, with this (Tantivy-syntax) query and language.
+    Lexical { query: &'a str, language: &'a str },
+    /// An embedding of the node (a vector leg, or `VECTOR_OF`'s reference).
+    Semantic,
+}
+
 /// Row-level security for the search table functions.
 ///
 /// Neither the full-text index nor the HNSW vector index is permission-aware --
@@ -71,6 +80,7 @@ use super::{SEARCH_LEG_CAP, SEARCH_OVERFETCH};
 pub(crate) async fn rls_filter_search_hit<S: Storage>(
     storage: &S,
     node: Node,
+    source: HitSource<'_>,
     auth: Option<&AuthContext>,
     workspace_id: &str,
     tenant_id: &str,
@@ -81,7 +91,8 @@ pub(crate) async fn rls_filter_search_hit<S: Storage>(
     match auth {
         Some(auth) => {
             let scope = PermissionScope::new(workspace_id, branch);
-            crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(
+            let whole = node.clone();
+            let filtered = crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(
                 storage,
                 node,
                 auth,
@@ -91,7 +102,22 @@ pub(crate) async fn rls_filter_search_hit<S: Storage>(
                 branch,
                 max_revision,
             )
-            .await
+            .await?;
+            // Both legs index the WHOLE node (its text, its embedding) and
+            // cannot say which property a hit came from. A lexical hit is
+            // shown unless its query could have matched hidden text; an
+            // embedding cannot be taken apart, so a hit through one fails
+            // closed once the grant hid any content.
+            use crate::physical_plan::scan_executors::index_recheck::{
+                lexical_hit_readable, masked_content,
+            };
+            let readable = match source {
+                HitSource::Lexical { query, language } => {
+                    lexical_hit_readable(&whole, &filtered, query, language)
+                }
+                HitSource::Semantic => !masked_content(&whole, &filtered),
+            };
+            readable.then_some(filtered)
         }
         None => Some(node),
     }
@@ -743,9 +769,19 @@ pub async fn execute_parsed<S: Storage + 'static>(
                     continue;
                 }
 
+                let lexical_query = query
+                    .as_text()
+                    .map(crate::physical_plan::fulltext::convert_postgres_query)
+                    .unwrap_or_default();
+                let source = if hit.ranks.iter().all(|(leg, _)| matches!(leg, LegId::Fulltext)) {
+                    HitSource::Lexical { query: &lexical_query, language: &language }
+                } else {
+                    HitSource::Semantic
+                };
                 let node = match rls_filter_search_hit(
                     &*storage,
                     node,
+                    source,
                     auth_context.as_ref(),
                     &hit.key.0,
                     &tenant_id,

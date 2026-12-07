@@ -400,6 +400,40 @@ async fn fulltext_search_applies_the_permissions_field_filter() {
     }
 }
 
+/// The index document holds the WHOLE node's text. A hit the query can only
+/// have made through a field the grant hides would answer "the hidden text
+/// contains this word", even with the field masked on the row — so it is not
+/// returned. The same caller still finds the nodes through visible text
+/// ([`fulltext_search_applies_the_permissions_field_filter`]).
+#[tokio::test]
+async fn a_search_term_found_only_in_a_hidden_field_finds_nothing() {
+    let f = fixture().await;
+    let masked = || {
+        permissions_for(
+            "alice",
+            vec![Permission::new("/**", vec![Operation::Read])
+                .with_condition("node.owner == auth.user_id".to_string())
+                .with_except_fields(vec!["classified".to_string()])],
+        )
+    };
+    for sql in [
+        "SELECT * FROM FULLTEXT_SEARCH('payload', 'en', workspaces => 'ALL READABLE')",
+        "SELECT * FROM HYBRID_SEARCH('payload', 10, workspaces => 'ALL READABLE')",
+        // Syntax that cannot be judged term by term fails closed.
+        "SELECT * FROM FULLTEXT_SEARCH('payl*', 'en', workspaces => 'ALL READABLE')",
+    ] {
+        assert_eq!(
+            f.names(Some(owner_scoped_user("alice")), sql).await,
+            vec!["alpha", "charlie"],
+            "control: without the field filter alice finds her nodes [{sql}]",
+        );
+        assert!(
+            f.names(Some(masked()), sql).await.is_empty(),
+            "a term in a hidden field must not find the node [{sql}]",
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HYBRID_SEARCH — a second, separate fetch loop over a second index leg.
 // ---------------------------------------------------------------------------

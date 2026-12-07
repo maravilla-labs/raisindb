@@ -34,5 +34,5 @@ pub use query::IndexQuery;
 // Re-export full-text search types
 pub use event_handler::FullTextEventHandler;
 pub use management::TantivyManagement;
-pub use tantivy_engine::{BatchIndexContext, TantivyIndexingEngine};
+pub use tantivy_engine::{query_may_match_text, BatchIndexContext, TantivyIndexingEngine};
 pub use worker::{IndexerWorker, WorkerConfig};

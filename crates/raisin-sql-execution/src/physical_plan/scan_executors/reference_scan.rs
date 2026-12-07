@@ -11,6 +11,7 @@
 
 use super::batch_fetch::{chunk_len, fetch_nodes, per_locale};
 use super::helpers::{get_locales_to_use, resolve_node_for_locale};
+use super::index_recheck::still_readable;
 use super::node_to_row::node_to_row_owned;
 use super::{SCAN_COUNT_CEILING, SCAN_TIME_LIMIT, TIME_CHECK_INTERVAL};
 use crate::physical_plan::executor::{ExecutionContext, ExecutionError, RowStream};
@@ -143,9 +144,17 @@ pub async fn execute_reference_index_scan<S: Storage + 'static>(
         let scan_revision = ctx_clone.statement_snapshot().await?;
         // Distinct referrers, in index order (one node can reference the
         // target from several properties).
+        // The property paths each referrer holds the reference in: the
+        // REFERENCES predicate left the residual filter, so a referrer is
+        // emitted only while one of them is readable to the caller.
+        let mut ref_paths: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
         let ids: Vec<String> = referencing_nodes
             .into_iter()
-            .map(|(source_node_id, _property_path)| source_node_id)
+            .map(|(source_node_id, property_path)| {
+                ref_paths.entry(source_node_id.clone()).or_default().push(property_path);
+                source_node_id
+            })
             .filter(|id| seen_nodes.insert(id.clone()))
             .collect();
         let mut cursor = 0;
@@ -195,10 +204,19 @@ pub async fn execute_reference_index_scan<S: Storage + 'static>(
 
                 let node = if let Some(ref auth) = ctx_clone.auth_context {
                     let scope = PermissionScope::new(&workspace, &branch);
-                    match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, max_revision.as_ref()).await {
+                    let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, max_revision.as_ref()).await {
                         Some(n) => n,
                         None => continue,
+                    };
+                    // A reference held only in properties the grant hides is
+                    // not on the caller's row: REFERENCES is not true there.
+                    let readable = ref_paths
+                        .get(source_node_id)
+                        .is_some_and(|paths| paths.iter().any(|p| still_readable(&filtered, p)));
+                    if !readable {
+                        continue;
                     }
+                    filtered
                 } else {
                     node
                 };

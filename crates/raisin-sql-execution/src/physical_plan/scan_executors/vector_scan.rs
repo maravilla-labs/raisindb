@@ -172,10 +172,18 @@ pub async fn execute_vector_scan<S: Storage + 'static>(
 
                     let node = if let Some(ref auth) = ctx_clone.auth_context {
                         let scope = PermissionScope::new(&workspace, &branch);
-                        match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, max_revision.as_ref()).await {
+                        let whole = node.clone();
+                        let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, max_revision.as_ref()).await {
                             Some(n) => n,
                             None => continue,
+                        };
+                        // The embedding was made from the WHOLE node; when the
+                        // grant hid content, the distance may measure it. Fail
+                        // closed.
+                        if super::index_recheck::masked_content(&whole, &filtered) {
+                            continue;
                         }
+                        filtered
                     } else {
                         node
                     };

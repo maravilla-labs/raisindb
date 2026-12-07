@@ -12,7 +12,7 @@
 //! - `WHERE created_at > X AND created_at < Y`
 
 use super::helpers::{get_locales_to_use, resolve_node_for_locale};
-use super::index_recheck::{is_pseudo_property, node_still_matches};
+use super::index_recheck::{is_pseudo_property, node_still_matches, still_readable};
 use super::node_to_row::node_to_row;
 use crate::physical_plan::eval::eval_expr;
 use crate::physical_plan::executor::{ExecutionContext, ExecutionError, RowStream};
@@ -180,10 +180,17 @@ pub async fn execute_property_range_scan<S: Storage + 'static>(
 
                     let node = if let Some(ref auth) = ctx_clone.auth_context {
                         let scope = PermissionScope::new(&workspace, &branch);
-                        match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&scan_revision)).await {
+                        let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&scan_revision)).await {
                             Some(n) => n,
                             None => continue,
+                        };
+                        // The range this scan consumed left the residual filter:
+                        // a bound on a property the grant hides must match
+                        // nothing, or bisecting the range reads the hidden value.
+                        if !still_readable(&filtered, &property_name) {
+                            continue;
                         }
+                        filtered
                     } else {
                         node
                     };

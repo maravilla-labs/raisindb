@@ -11,7 +11,7 @@
 //! strategy that uses the equality predicate index.
 
 use super::super::helpers::{extract_property_predicate_from_filter, resolve_node_for_locale};
-use super::super::index_recheck::{is_pseudo_property, node_still_matches};
+use super::super::index_recheck::{is_pseudo_property, node_still_matches, still_readable};
 use super::super::node_to_row::node_to_row;
 use super::super::{SCAN_COUNT_CEILING, SCAN_TIME_LIMIT, TIME_CHECK_INTERVAL};
 use crate::physical_plan::eval::eval_expr;
@@ -169,10 +169,19 @@ pub(super) async fn execute_property_index_order_scan<S: Storage + 'static>(
 
             let node = if let Some(ref auth) = ctx_clone.auth_context {
                 let scope = PermissionScope::new(&workspace, &branch);
-                match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&scan_revision)).await {
+                let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(&*storage, node, auth, &scope, &tenant_id, &repo_id, &branch, Some(&scan_revision)).await {
                     Some(n) => n,
                     None => continue,
+                };
+                // This scan only ever yields nodes the order index holds, in
+                // the hidden value's order. A node whose order property the
+                // grant hides is, on the caller's row, a node without it —
+                // which this scan never yields — so its index position (the
+                // rank of the hidden value) is not given away.
+                if !still_readable(&filtered, &property_name) {
+                    continue;
                 }
+                filtered
             } else {
                 node
             };

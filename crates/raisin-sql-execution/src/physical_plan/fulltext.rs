@@ -92,7 +92,7 @@ pub async fn execute_fulltext_scan<S: Storage + 'static>(
             branch: branch.clone(),
             workspace_ids: Some(vec![workspace.clone()]),
             language: language.clone(),
-            query: tantivy_query,
+            query: tantivy_query.clone(),
             limit, // Already usize, not Option
             revision: ctx_clone.max_revision, // Point-in-time search: None = HEAD/latest
             shape_types: None,
@@ -122,7 +122,8 @@ pub async fn execute_fulltext_scan<S: Storage + 'static>(
                 // disclosure, not a ranking quirk.
                 let node = if let Some(ref auth) = ctx_clone.auth_context {
                     let scope = PermissionScope::new(&workspace, &branch);
-                    match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(
+                    let whole = node.clone();
+                    let filtered = match crate::physical_plan::scan_executors::helpers::rls_filter_node_graph(
                         &*storage,
                         node,
                         auth,
@@ -136,7 +137,14 @@ pub async fn execute_fulltext_scan<S: Storage + 'static>(
                     {
                         Some(n) => n,
                         None => continue,
+                    };
+                    // The index document holds the WHOLE node's text and cannot
+                    // say which property matched: a hit the query could have
+                    // made through text the grant hides is not shown.
+                    if !crate::physical_plan::scan_executors::index_recheck::lexical_hit_readable(&whole, &filtered, &tantivy_query, &language) {
+                        continue;
                     }
+                    filtered
                 } else {
                     node
                 };

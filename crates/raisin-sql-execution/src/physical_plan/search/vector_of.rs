@@ -205,6 +205,7 @@ pub async fn resolve_source<S: Storage>(
     let node = rls_filter_search_hit(
         &**storage,
         node,
+        super::emit::HitSource::Semantic,
         auth_context,
         &reference.workspace,
         tenant_id,
