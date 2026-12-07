@@ -74,6 +74,8 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .deep_children_flat(self.scope(), from_path, 100, self.revision.as_ref())
             .await?;
 
+        self.refuse_issuer_subtree(std::iter::once(&node).chain(descendants.iter()))?;
+
         for descendant in descendants {
             if descendant.published_at.is_some() {
                 return Err(raisin_error::Error::Validation(
@@ -115,6 +117,8 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .nodes()
             .deep_children_flat(self.scope(), &node.path, 100, self.revision.as_ref())
             .await?;
+
+        self.refuse_issuer_subtree(std::iter::once(&node).chain(descendants.iter()))?;
 
         for descendant in descendants {
             if descendant.published_at.is_some() {
@@ -190,6 +194,8 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .nodes()
             .deep_children_flat(self.scope(), old_path, 100, self.revision.as_ref())
             .await?;
+
+        self.refuse_issuer_subtree(before.iter().chain(descendants.iter()))?;
 
         for descendant in descendants {
             if descendant.published_at.is_some() {

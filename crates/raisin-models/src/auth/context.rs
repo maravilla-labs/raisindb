@@ -126,6 +126,17 @@ pub struct AuthContext {
     /// key's roles are roles of this repository and mean nothing in another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_repo: Option<String>,
+
+    /// The request came in through an operator door: the superadmin bearer or
+    /// an admin-console login (not impersonating). It is a stronger claim than
+    /// [`Self::is_system`], which engine internals and functions with
+    /// `execution_context: system` also hold: the few settings that decide who
+    /// can sign in (`trusted_token_issuers`) answer to the operator alone.
+    ///
+    /// Never serialized or deserialized, so no payload can set it; only
+    /// [`Self::as_operator`] does, at the door.
+    #[serde(skip)]
+    pub operator: bool,
 }
 
 impl Default for AuthContext {
@@ -157,6 +168,7 @@ impl AuthContext {
             visitor_home: None,
             resolved_home: None,
             scoped_repo: None,
+            operator: false,
         }
     }
 
@@ -186,7 +198,15 @@ impl AuthContext {
             visitor_home: None,
             resolved_home: None,
             scoped_repo: None,
+            operator: false,
         }
+    }
+
+    /// Mark a context as arriving through an operator door (see
+    /// [`Self::operator`]). Only the HTTP edge calls this.
+    pub fn as_operator(mut self) -> Self {
+        self.operator = true;
+        self
     }
 
     /// Create a system context that acts under a named non-human actor.
@@ -233,6 +253,7 @@ impl AuthContext {
             visitor_home: None,
             resolved_home: None,
             scoped_repo: None,
+            operator: false,
         }
     }
 
@@ -258,6 +279,7 @@ impl AuthContext {
             visitor_home: None,
             resolved_home: None,
             scoped_repo: None,
+            operator: false,
         }
     }
 
@@ -298,6 +320,7 @@ impl AuthContext {
             visitor_home: None,
             resolved_home: None,
             scoped_repo: None,
+            operator: false,
         }
     }
 

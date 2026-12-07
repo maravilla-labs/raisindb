@@ -94,6 +94,8 @@ impl<S: Storage + TransactionalStorage> NodeService<S> {
                 .deep_children_flat(self.scope(), path, 100, self.revision.as_ref())
                 .await?;
 
+            self.refuse_issuer_subtree(std::iter::once(node).chain(descendants.iter()))?;
+
             for desc_node in &descendants {
                 if desc_node.published_at.is_some() {
                     return Err(raisin_error::Error::Validation(format!(

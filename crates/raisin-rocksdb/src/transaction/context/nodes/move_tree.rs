@@ -64,6 +64,22 @@ pub async fn move_node_tree(
     // ...as THIS transaction left each of them (see `move_view`).
     let descendants = super::move_view::transaction_view(tx, workspace, descendants)?;
 
+    // A subtree that holds repo auth issuers moves only for the operator.
+    let auth = {
+        let meta = tx
+            .metadata
+            .lock()
+            .map_err(|e| raisin_error::Error::storage(format!("Lock error: {}", e)))?;
+        meta.auth_context.clone()
+    };
+    if let Some(auth) = auth {
+        raisin_models::auth::refuse_issuer_subtree(
+            &auth,
+            std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
+        )
+        .map_err(raisin_error::Error::PermissionDenied)?;
+    }
+
     tracing::info!(
         "TXN move_node_tree: moving {} nodes from '{}' to '{}'",
         descendants.len(),

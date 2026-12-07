@@ -339,7 +339,8 @@ pub async fn optional_auth_middleware(
                 );
 
                 req.extensions_mut().insert(admin_claims);
-                req.extensions_mut().insert(AuthContext::system());
+                req.extensions_mut()
+                    .insert(AuthContext::system().as_operator());
                 req.extensions_mut()
                     .insert(super::types::OperatorCredential);
                 return Ok(next.run(req).await);
@@ -711,7 +712,8 @@ async fn resolve_admin_auth_context(
             }
         }
     } else {
-        Ok(AuthContext::system())
+        // A non-impersonating admin login is an operator.
+        Ok(AuthContext::system().as_operator())
     }
 }
 

@@ -112,6 +112,21 @@ impl<S: Storage + TransactionalStorage> NodeService<S> {
         }
     }
 
+    /// Refuse a delete, move or rename of a subtree that holds repo auth
+    /// issuers unless the caller is the operator (see
+    /// `raisin_models::auth::refuse_issuer_subtree`). No auth context is
+    /// refused by the checks around it.
+    pub(crate) fn refuse_issuer_subtree<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = &'a models::nodes::Node>,
+    ) -> raisin_error::Result<()> {
+        match &self.auth_context {
+            Some(auth) => raisin_models::auth::refuse_issuer_subtree(auth, nodes)
+                .map_err(raisin_error::Error::PermissionDenied),
+            None => Ok(()),
+        }
+    }
+
     /// Check if user can perform an operation on a node.
     pub(crate) async fn check_rls_permission(
         &self,

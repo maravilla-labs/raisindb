@@ -171,7 +171,7 @@ async fn env(label: &str, trust: bool) -> Env {
             "main".to_string(),
             "raisin:system".to_string(),
         )
-        .with_auth(AuthContext::system())
+        .with_auth(AuthContext::system().as_operator())
         .add_deep_node("/config/repos", node)
         .await
         .expect("write the repo auth config");
@@ -790,4 +790,104 @@ async fn a_repo_role_cannot_register_an_issuer() {
         "the operator writes it: {status} {text}"
     );
     assert_eq!(issuer_count(&env).await, 1);
+}
+
+fn config_service(
+    env: &Env,
+    auth: AuthContext,
+) -> raisin_core::services::node_service::NodeService<raisin_rocksdb::RocksDBStorage> {
+    raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(auth)
+}
+
+fn issuer_props(issuer: &str) -> HashMap<String, PropertyValue> {
+    serde_json::from_value(json!({
+        "repo_id": REPO,
+        "trusted_token_issuers": [{
+            "issuer": issuer, "jwks_uri": "https://evil.example/jwks.json",
+            "audience": AUD, "allowed_roles": ["studio_admin"],
+        }],
+    }))
+    .unwrap()
+}
+
+/// `is_system` is not enough: a function with `execution_context: system` and
+/// the engine's own jobs hold it too. Only the operator context (superadmin
+/// bearer, admin login) changes the issuers.
+#[tokio::test]
+async fn a_system_context_that_is_not_the_operator_cannot_change_the_issuers() {
+    let env = env("sso-operator-principal", true).await;
+    let path = format!("/config/repos/{REPO}");
+
+    // A function-elevated system context (not the operator).
+    let function = config_service(&env, AuthContext::system_as("function:evil"));
+    let node = function.get_by_path(&path).await.unwrap().unwrap();
+    let mut evil = node.clone();
+    evil.properties = issuer_props("https://evil.example");
+    let err = function.update_node(evil).await.unwrap_err();
+    assert!(
+        matches!(err, raisin_error::Error::PermissionDenied(_)),
+        "{err:?}"
+    );
+    assert_eq!(issuer_count(&env).await, 1, "unchanged");
+
+    // ... but it still changes every other field.
+    let mut other = node.clone();
+    other
+        .properties
+        .insert("allow_registration".into(), PropertyValue::Boolean(true));
+    function.update_node(other).await.unwrap();
+    assert_eq!(config_prop(&env, "allow_registration").await, json!(true));
+    assert_eq!(issuer_count(&env).await, 1, "the list was kept");
+
+    // The operator context does change them (management API path).
+    let operator = config_service(&env, AuthContext::system().as_operator());
+    let mut good = operator.get_by_path(&path).await.unwrap().unwrap();
+    good.properties = issuer_props("https://other.example");
+    operator.update_node(good).await.unwrap();
+    assert_eq!(issuer_count(&env).await, 1);
+    let list = config_prop(&env, "trusted_token_issuers").await;
+    assert_eq!(list[0]["issuer"], "https://other.example", "{list}");
+}
+
+/// A subtree that holds issuers cannot be deleted, moved or renamed through an
+/// ancestor by anyone but the operator.
+#[tokio::test]
+async fn ancestors_of_the_config_cannot_be_deleted_moved_or_renamed() {
+    let env = env("sso-operator-subtree", true).await;
+    for auth in [
+        AuthContext::system(),
+        AuthContext::system_as("function:evil"),
+    ] {
+        let svc = config_service(&env, auth);
+        for ancestor in ["/config/repos", "/config"] {
+            let err = svc.delete_by_path(ancestor).await.unwrap_err();
+            assert!(
+                matches!(err, raisin_error::Error::PermissionDenied(_)),
+                "delete {ancestor}: {err:?}"
+            );
+            let err = svc.rename_node(ancestor, "elsewhere").await.unwrap_err();
+            assert!(
+                matches!(err, raisin_error::Error::PermissionDenied(_)),
+                "rename {ancestor}: {err:?}"
+            );
+            let id = svc.get_by_path(ancestor).await.unwrap().unwrap().id;
+            let err = svc.move_node(&id, "/moved").await.unwrap_err();
+            assert!(
+                matches!(err, raisin_error::Error::PermissionDenied(_)),
+                "move {ancestor}: {err:?}"
+            );
+        }
+        // The config node itself too.
+        let own = format!("/config/repos/{REPO}");
+        assert!(svc.delete_by_path(&own).await.is_err());
+        assert!(svc.rename_node(&own, "other").await.is_err());
+    }
+    assert_eq!(issuer_count(&env).await, 1, "nothing moved or went");
 }

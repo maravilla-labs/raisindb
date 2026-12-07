@@ -311,6 +311,31 @@ pub fn trusted_issuers_changed(
     list(old) != list(new)
 }
 
+/// A write that deletes, moves or renames a whole subtree reaches the config
+/// node through its ancestors (`/config`, `/config/repos`), where a per-node
+/// check never looks. Refuse it for anyone but the operator when ANY node of
+/// the subtree (the root included) carries issuers; a subtree without issuers
+/// moves and deletes as before.
+pub fn refuse_issuer_subtree<'a>(
+    auth: &crate::auth::AuthContext,
+    nodes: impl IntoIterator<Item = &'a crate::nodes::Node>,
+) -> Result<(), String> {
+    if auth.operator {
+        return Ok(());
+    }
+    for node in nodes {
+        if node.node_type == REPO_AUTH_CONFIG_NODE_TYPE
+            && trusted_issuers_changed(Some(&node.properties), None)
+        {
+            return Err(format!(
+                "'{}' carries trusted_token_issuers: only the operator can delete, move or rename it or a parent of it",
+                node.path
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod issuer_tests {
     use super::*;
@@ -439,5 +464,38 @@ mod issuer_tests {
         ));
         assert!(trusted_issuers_changed(Some(&a), Some(&with(None))));
         assert!(trusted_issuers_changed(Some(&a), None));
+    }
+
+    #[test]
+    fn subtrees_with_issuers_move_only_for_the_operator() {
+        use crate::auth::AuthContext;
+        use crate::nodes::properties::PropertyValue as V;
+        use crate::nodes::Node;
+        use std::collections::HashMap;
+        let entry = V::Array(vec![V::Object(HashMap::from([(
+            "issuer".to_string(),
+            V::String("https://a".into()),
+        )]))]);
+        let config = Node {
+            path: "/config/repos/r".into(),
+            node_type: REPO_AUTH_CONFIG_NODE_TYPE.into(),
+            properties: HashMap::from([("trusted_token_issuers".to_string(), entry)]),
+            ..Default::default()
+        };
+        let plain = Node {
+            path: "/config/repos".into(),
+            node_type: "raisin:Folder".into(),
+            ..Default::default()
+        };
+        let empty = Node {
+            node_type: REPO_AUTH_CONFIG_NODE_TYPE.into(),
+            ..Default::default()
+        };
+        let subtree = [&plain, &config];
+        assert!(refuse_issuer_subtree(&AuthContext::system(), subtree).is_err());
+        assert!(refuse_issuer_subtree(&AuthContext::system_as("function:x"), subtree).is_err());
+        assert!(refuse_issuer_subtree(&AuthContext::system().as_operator(), subtree).is_ok());
+        // no issuers in the subtree: nothing to protect
+        assert!(refuse_issuer_subtree(&AuthContext::system(), [&plain, &empty]).is_ok());
     }
 }

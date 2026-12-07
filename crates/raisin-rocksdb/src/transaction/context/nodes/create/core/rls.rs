@@ -7,11 +7,13 @@ use raisin_models::nodes::Node;
 
 use crate::transaction::RocksDBTransaction;
 
-/// Refuse a write by anyone but the system context that adds, changes or
+/// Refuse a write by anyone but the operator that adds, changes or
 /// removes `trusted_token_issuers` of a `raisin:RepoAuthConfig`.
 ///
 /// The issuer list decides whose signed tokens sign people in, so it is the
-/// operator's. Every other field of the config keeps its ordinary permissions:
+/// operator's: [`AuthContext::operator`], which only the superadmin bearer and
+/// an admin login hold. Engine internals and functions with
+/// `execution_context: system` are `is_system` but not the operator. Every other field of the config keeps its ordinary permissions:
 /// a write that leaves the list as stored passes. `old` is the stored node (if
 /// any), `new` the node as written (`None` for a delete).
 pub(crate) fn guard_trusted_issuers(
@@ -21,7 +23,7 @@ pub(crate) fn guard_trusted_issuers(
     old: Option<&Node>,
     new: Option<&Node>,
 ) -> Result<()> {
-    if auth.is_system || node_type != raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE {
+    if auth.operator || node_type != raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE {
         return Ok(());
     }
     if raisin_models::auth::trusted_issuers_changed(
