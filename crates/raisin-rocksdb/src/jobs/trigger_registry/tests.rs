@@ -363,3 +363,130 @@ mod snapshot_cache {
         assert!(cache.contains(&key("t", "r3", "main")));
     }
 }
+
+// ───────────────────────── Reload coordination ─────────────────────────
+
+mod reload_coordinator {
+    use super::super::registry::{ReloadCoordinator, ScopeKey};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    fn key(r: &str) -> ScopeKey {
+        ("t".to_string(), r.to_string(), "main".to_string())
+    }
+
+    /// A fake scope: `definitions` is what storage holds, `snapshot` what the
+    /// last finished load stored. The first load pauses at `gate` after it
+    /// read storage, so definition events can arrive during it.
+    #[derive(Default)]
+    struct FakeScope {
+        definitions: AtomicU64,
+        snapshot: AtomicU64,
+        loads: AtomicUsize,
+        started: Notify,
+        gate: Notify,
+    }
+
+    async fn load(scope: Arc<FakeScope>) -> raisin_error::Result<()> {
+        let read = scope.definitions.load(Ordering::SeqCst);
+        if scope.loads.fetch_add(1, Ordering::SeqCst) == 0 {
+            scope.started.notify_one();
+            scope.gate.notified().await;
+        }
+        scope.snapshot.store(read, Ordering::SeqCst);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn definition_events_during_a_reload_end_in_the_snapshot() {
+        let coordinator = Arc::new(ReloadCoordinator::default());
+        let scope = Arc::new(FakeScope::default());
+
+        // An install writes its first definition and announces it.
+        scope.definitions.store(1, Ordering::SeqCst);
+        let first = {
+            let (c, s) = (coordinator.clone(), scope.clone());
+            tokio::spawn(async move { c.reload(&key("r"), || load(s.clone())).await })
+        };
+        scope.started.notified().await;
+
+        // While that reload has read storage and not yet stored, the next
+        // batch of definitions arrives. Those calls return at once.
+        for n in 2..=3 {
+            scope.definitions.store(n, Ordering::SeqCst);
+            let s = scope.clone();
+            coordinator
+                .reload(&key("r"), || load(s.clone()))
+                .await
+                .unwrap();
+        }
+        assert_eq!(scope.snapshot.load(Ordering::SeqCst), 0, "still loading");
+
+        scope.gate.notify_one();
+        first.await.unwrap().unwrap();
+
+        assert_eq!(
+            scope.snapshot.load(Ordering::SeqCst),
+            3,
+            "the snapshot must contain every definition announced during the reload"
+        );
+        assert_eq!(
+            scope.loads.load(Ordering::SeqCst),
+            2,
+            "the invalidations during the reload fold into one more load"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reload_of_one_scope_never_swallows_another() {
+        let coordinator = Arc::new(ReloadCoordinator::default());
+        let slow = Arc::new(FakeScope::default());
+        slow.definitions.store(1, Ordering::SeqCst);
+        let blocked = {
+            let (c, s) = (coordinator.clone(), slow.clone());
+            tokio::spawn(async move { c.reload(&key("a"), || load(s.clone())).await })
+        };
+        slow.started.notified().await;
+
+        // Scope b loads at once although scope a's reload is still running.
+        let other = Arc::new(FakeScope::default());
+        other.loads.store(1, Ordering::SeqCst); // no pause for this one
+        other.definitions.store(7, Ordering::SeqCst);
+        let o = other.clone();
+        coordinator
+            .reload(&key("b"), || load(o.clone()))
+            .await
+            .unwrap();
+        assert_eq!(other.snapshot.load(Ordering::SeqCst), 7);
+
+        slow.gate.notify_one();
+        blocked.await.unwrap().unwrap();
+        assert_eq!(slow.snapshot.load(Ordering::SeqCst), 1);
+        assert_eq!(coordinator.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_reload_leaves_the_request_for_the_next_call() {
+        let coordinator = ReloadCoordinator::default();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let stored = Arc::new(AtomicU64::new(0));
+        let attempt = |fail: Arc<std::sync::atomic::AtomicBool>, stored: Arc<AtomicU64>| async move {
+            if fail.load(Ordering::SeqCst) {
+                return Err(raisin_error::Error::Backend("storage down".into()));
+            }
+            stored.store(1, Ordering::SeqCst);
+            Ok(())
+        };
+        assert!(coordinator
+            .reload(&key("r"), || attempt(fail.clone(), stored.clone()))
+            .await
+            .is_err());
+        fail.store(false, Ordering::SeqCst);
+        coordinator
+            .reload(&key("r"), || attempt(fail.clone(), stored.clone()))
+            .await
+            .unwrap();
+        assert_eq!(stored.load(Ordering::SeqCst), 1);
+    }
+}

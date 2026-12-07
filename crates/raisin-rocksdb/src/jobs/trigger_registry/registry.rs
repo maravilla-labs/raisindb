@@ -16,7 +16,9 @@ use super::snapshot::TriggerRegistrySnapshot;
 use raisin_error::Result;
 use raisin_storage::Storage;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -93,6 +95,14 @@ impl SnapshotCache {
         map.insert(key, snapshot);
     }
 
+    /// Drop a scope's snapshot: its events fail open until the next load.
+    pub(super) fn remove(&self, key: &ScopeKey) {
+        self.snapshots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.snapshots
@@ -110,16 +120,95 @@ impl SnapshotCache {
     }
 }
 
+/// Reload bookkeeping of ONE scope.
+///
+/// `requested` counts invalidations; `loaded` is the request count the last
+/// finished reload started from. A reload that runs while new invalidations
+/// arrive sees `requested` move and loads again, so a definition event is
+/// never answered by a snapshot read before it.
+#[derive(Default)]
+pub(super) struct ScopeReload {
+    requested: AtomicU64,
+    loaded: AtomicU64,
+    lock: Mutex<()>,
+}
+
+/// Prune idle reload entries beyond this many scopes.
+const MAX_RELOAD_ENTRIES: usize = 4 * DEFAULT_MAX_SCOPES;
+
+/// Per-scope reload coordination: one reload at a time PER SCOPE, and no
+/// invalidation is lost while a reload runs.
+///
+/// The previous design had one `try_lock` for every scope: an invalidation
+/// that arrived while any reload ran (an install sends its definition events
+/// in batches) was dropped, and a new or reshaped trigger could be missing
+/// from the snapshot for the whole TTL, its events quick-rejected.
+#[derive(Default)]
+pub(super) struct ReloadCoordinator {
+    scopes: StdMutex<HashMap<ScopeKey, Arc<ScopeReload>>>,
+}
+
+impl ReloadCoordinator {
+    fn entry(&self, key: &ScopeKey) -> Arc<ScopeReload> {
+        let mut map = self.scopes.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(key) && map.len() >= MAX_RELOAD_ENTRIES {
+            // Clones are only taken under this lock, so a count of one means
+            // nobody is reloading or waiting on the entry: safe to drop.
+            map.retain(|_, r| Arc::strong_count(r) > 1);
+        }
+        map.entry(key.clone()).or_default().clone()
+    }
+
+    /// Record an invalidation of `key` and make sure a reload that starts
+    /// AFTER it runs. `load` builds and stores one snapshot.
+    ///
+    /// Returns immediately when another task is reloading the scope: that
+    /// task sees the new request and loads again before it lets go.
+    pub(super) async fn reload<F, Fut>(&self, key: &ScopeKey, mut load: F) -> Result<()>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let scope = self.entry(key);
+        scope.requested.fetch_add(1, Ordering::SeqCst);
+        loop {
+            let guard = match scope.lock.try_lock() {
+                Ok(guard) => guard,
+                // The holder re-checks `requested` after releasing the lock,
+                // and our request was counted before this attempt.
+                Err(_) => return Ok(()),
+            };
+            loop {
+                let target = scope.requested.load(Ordering::SeqCst);
+                load().await?;
+                scope.loaded.store(target, Ordering::SeqCst);
+                if scope.requested.load(Ordering::SeqCst) == target {
+                    break;
+                }
+            }
+            drop(guard);
+            // A request that came between the last check and the release
+            // found the lock held and returned: take it over.
+            if scope.requested.load(Ordering::SeqCst) == scope.loaded.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.scopes.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
 /// Thread-safe trigger registry with per-scope cached lookups.
 pub struct TriggerRegistry<S: Storage> {
     /// Per-scope quick-reject snapshots
     pub(super) cache: SnapshotCache,
     /// Storage backend for loading triggers
     pub(super) storage: Arc<S>,
-    /// Mutex to prevent reload stampedes (reloads are rare; a skipped
-    /// reload only leaves ONE scope's previous snapshot serving, and
-    /// stale scopes fail open)
-    reload_lock: Mutex<()>,
+    /// Per-scope reload coordination (no stampede, no lost invalidation)
+    reloads: ReloadCoordinator,
 }
 
 impl<S: Storage> TriggerRegistry<S> {
@@ -133,7 +222,7 @@ impl<S: Storage> TriggerRegistry<S> {
         Self {
             cache: SnapshotCache::new(ttl, DEFAULT_MAX_SCOPES),
             storage,
-            reload_lock: Mutex::new(()),
+            reloads: ReloadCoordinator::default(),
         }
     }
 
@@ -175,9 +264,8 @@ impl<S: Storage> TriggerRegistry<S> {
     /// failed open forever and every write in the system paid a full trigger
     /// evaluation (two unbounded workspace scans in the matcher). This makes
     /// the load event-driven: one storage read per scope per TTL, amortized
-    /// across every event in that scope. Stampede-protected by `invalidate`'s
-    /// try_lock; a skipped or failed load keeps failing open, which is the
-    /// pre-existing behaviour.
+    /// across every event in that scope. Stampede-protected per scope by
+    /// `invalidate`; a failed load keeps failing open.
     pub async fn ensure_loaded(&self, tenant_id: &str, repo_id: &str, branch: &str) {
         let key: ScopeKey = (
             tenant_id.to_string(),
@@ -200,23 +288,22 @@ impl<S: Storage> TriggerRegistry<S> {
 
     /// Invalidate and reload triggers for ONE (tenant, repo, branch) scope.
     ///
-    /// Other scopes' snapshots are untouched. Uses try_lock to prevent
-    /// reload stampedes; when skipped, the scope's previous snapshot keeps
-    /// serving until it goes stale, at which point reads fail open.
+    /// Other scopes' snapshots and reloads are untouched. When a reload of
+    /// this scope is already running, the call returns at once and that
+    /// reload runs again before it finishes, so the stored snapshot always
+    /// reflects every definition change that was announced.
     pub async fn invalidate(&self, tenant_id: &str, repo_id: &str, branch: &str) -> Result<()> {
-        let lock = match self.reload_lock.try_lock() {
-            Ok(lock) => lock,
-            Err(_) => {
-                tracing::debug!(
-                    tenant_id = %tenant_id,
-                    repo_id = %repo_id,
-                    branch = %branch,
-                    "Trigger registry reload already in progress, skipping"
-                );
-                return Ok(());
-            }
-        };
+        let key: ScopeKey = (
+            tenant_id.to_string(),
+            repo_id.to_string(),
+            branch.to_string(),
+        );
+        self.reloads
+            .reload(&key, || self.reload_scope(tenant_id, repo_id, branch))
+            .await
+    }
 
+    async fn reload_scope(&self, tenant_id: &str, repo_id: &str, branch: &str) -> Result<()> {
         tracing::info!(
             tenant_id = %tenant_id,
             repo_id = %repo_id,
@@ -231,7 +318,16 @@ impl<S: Storage> TriggerRegistry<S> {
         );
 
         let start = Instant::now();
-        let snapshot = self.load_snapshot(tenant_id, repo_id, branch).await?;
+        let snapshot = match self.load_snapshot(tenant_id, repo_id, branch).await {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                // The definitions changed and the new ones could not be read:
+                // the previous snapshot may lack a trigger, so it must not
+                // quick-reject anything. Fail open until a load succeeds.
+                self.cache.remove(&key);
+                return Err(e);
+            }
+        };
         let elapsed = start.elapsed();
 
         let trigger_count = snapshot.triggers.len();
@@ -247,8 +343,6 @@ impl<S: Storage> TriggerRegistry<S> {
             elapsed_ms = elapsed.as_millis(),
             "Trigger registry scope reloaded"
         );
-
-        drop(lock);
         Ok(())
     }
 }
