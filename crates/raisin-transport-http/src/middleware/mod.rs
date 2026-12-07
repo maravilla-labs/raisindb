@@ -6,6 +6,7 @@
 #[cfg(feature = "storage-rocksdb")]
 mod admin_gate;
 mod auth;
+pub(crate) use auth::SUPERADMIN_SUB;
 mod cors;
 mod parsing;
 mod path_helpers;

@@ -127,8 +127,9 @@ pub struct AuthContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_repo: Option<String>,
 
-    /// The request came in through an operator door: the superadmin bearer or
-    /// an admin-console login (not impersonating). It is a stronger claim than
+    /// The request carries the platform's superadmin bearer
+    /// (`RAISIN_SUPERADMIN_TOKEN`). An admin login is NOT the operator: admin
+    /// users belong to one tenant. It is a stronger claim than
     /// [`Self::is_system`], which engine internals and functions with
     /// `execution_context: system` also hold: the few settings that decide who
     /// can sign in (`trusted_token_issuers`) answer to the operator alone.

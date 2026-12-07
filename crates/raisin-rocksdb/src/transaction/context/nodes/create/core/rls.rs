@@ -170,8 +170,7 @@ pub async fn check_put_permission(
             // write replaces the properties it is given, and the console, the
             // CLI and setup hooks know nothing of issuers); naming it with
             // another value is refused.
-            if !auth.is_system && node.node_type == raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE
-            {
+            if !auth.operator && node.node_type == raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE {
                 if let Some(stored) =
                     existing_node.and_then(|e| e.properties.get("trusted_token_issuers"))
                 {

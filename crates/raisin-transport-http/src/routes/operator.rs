@@ -42,8 +42,18 @@ async fn admin_system_auth_context(mut req: Request<Body>, next: Next) -> Respon
             .get::<raisin_rocksdb::AdminClaims>()
             .is_some()
     {
-        req.extensions_mut()
-            .insert(AuthContext::system().as_operator());
+        // Only the platform's superadmin bearer is the operator: an admin
+        // login belongs to one tenant (see `AuthContext::operator`).
+        let is_superadmin = req
+            .extensions()
+            .get::<raisin_rocksdb::AdminClaims>()
+            .is_some_and(|c| c.sub == crate::middleware::SUPERADMIN_SUB);
+        let auth = if is_superadmin {
+            AuthContext::system().as_operator()
+        } else {
+            AuthContext::system()
+        };
+        req.extensions_mut().insert(auth);
         // This door admits only admin JWTs and the superadmin bearer (never an
         // API key), so the request carries an operator credential.
         req.extensions_mut()

@@ -318,7 +318,7 @@ pub async fn optional_auth_middleware(
                 let exp = now + 60 * 60 * 24 * 365 * 10;
 
                 let admin_claims = raisin_rocksdb::AdminClaims {
-                    sub: "superadmin-bearer".to_string(),
+                    sub: SUPERADMIN_SUB.to_string(),
                     username: "superadmin".to_string(),
                     tenant_id: tenant_id.clone(),
                     access_flags: raisin_models::admin_user::AdminAccessFlags {
@@ -578,7 +578,7 @@ pub async fn require_admin_auth_middleware(
                 let exp = now + 60 * 60 * 24 * 365 * 10;
 
                 let admin_claims = raisin_rocksdb::AdminClaims {
-                    sub: "superadmin-bearer".to_string(),
+                    sub: SUPERADMIN_SUB.to_string(),
                     username: "superadmin".to_string(),
                     tenant_id: tenant_id.clone(),
                     access_flags: raisin_models::admin_user::AdminAccessFlags {
@@ -712,8 +712,10 @@ async fn resolve_admin_auth_context(
             }
         }
     } else {
-        // A non-impersonating admin login is an operator.
-        Ok(AuthContext::system().as_operator())
+        // An admin login is per tenant (AdminClaims.tenant_id), so it is system
+        // for its own tenant but NOT the operator: only the platform's superadmin
+        // bearer is (see `AuthContext::operator`).
+        Ok(AuthContext::system())
     }
 }
 
@@ -958,3 +960,7 @@ mod scoped_key_path_tests {
         }
     }
 }
+
+/// The `sub` of the synthetic claims the superadmin bearer gets. Admin users' own
+/// subs are generated ids, so no login can carry it.
+pub(crate) const SUPERADMIN_SUB: &str = "superadmin-bearer";

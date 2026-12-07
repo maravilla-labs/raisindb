@@ -891,3 +891,62 @@ async fn ancestors_of_the_config_cannot_be_deleted_moved_or_renamed() {
     }
     assert_eq!(issuer_count(&env).await, 1, "nothing moved or went");
 }
+
+/// Admin users belong to ONE tenant (`AdminClaims.tenant_id`): on a hosted
+/// engine a tenant's own admin login is system for its tenant but is not the
+/// platform operator, so it cannot register an issuer either. Only the
+/// superadmin bearer can.
+#[tokio::test]
+async fn a_tenant_admin_login_is_not_the_operator() {
+    let env = env("sso-tenant-admin", true).await;
+    let user = env
+        .auth
+        .create_user(
+            TENANT.to_string(),
+            "tenant-owner".to_string(),
+            None,
+            "Tenant-Owner-Passw0rd!".to_string(),
+            raisin_models::admin_user::AdminAccessFlags {
+                console_login: true,
+                cli_access: true,
+                api_access: true,
+                pgwire_access: true,
+                can_impersonate: false,
+            },
+        )
+        .await
+        .unwrap();
+    let jwt = env.auth.generate_token(&user).unwrap();
+
+    let evil = json!({
+        "repo_id": REPO,
+        "trusted_token_issuers": [{
+            "issuer": "https://evil.example", "jwks_uri": "https://evil.example/jwks.json",
+            "audience": AUD, "allowed_roles": ["studio_admin"],
+        }],
+    });
+    let (status, text) = send(&env.app, put_config(REPO, &jwt, evil.clone())).await;
+    assert!(!status.is_success(), "{status} {text}");
+    assert_eq!(issuer_count(&env).await, 1, "unchanged");
+    let list = config_prop(&env, "trusted_token_issuers").await;
+    assert_ne!(list[0]["issuer"], "https://evil.example");
+
+    // Every other field is theirs to change.
+    let (status, text) = send(
+        &env.app,
+        put_config(REPO, &jwt, json!({ "allow_registration": true })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {text}");
+    assert_eq!(issuer_count(&env).await, 1, "the list was kept");
+
+    // The superadmin bearer can.
+    let (status, text) = send(
+        &env.app,
+        put_config(REPO, crate::support::ADMIN_TOKEN, evil),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {text}");
+    let list = config_prop(&env, "trusted_token_issuers").await;
+    assert_eq!(list[0]["issuer"], "https://evil.example");
+}
