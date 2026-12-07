@@ -7,6 +7,34 @@ use raisin_models::nodes::Node;
 
 use crate::transaction::RocksDBTransaction;
 
+/// Refuse a write by anyone but the system context that adds, changes or
+/// removes `trusted_token_issuers` of a `raisin:RepoAuthConfig`.
+///
+/// The issuer list decides whose signed tokens sign people in, so it is the
+/// operator's. Every other field of the config keeps its ordinary permissions:
+/// a write that leaves the list as stored passes. `old` is the stored node (if
+/// any), `new` the node as written (`None` for a delete).
+pub(crate) fn guard_trusted_issuers(
+    auth: &raisin_models::auth::AuthContext,
+    node_type: &str,
+    path: &str,
+    old: Option<&Node>,
+    new: Option<&Node>,
+) -> Result<()> {
+    if auth.is_system || node_type != raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE {
+        return Ok(());
+    }
+    if raisin_models::auth::trusted_issuers_changed(
+        old.map(|n| &n.properties),
+        new.map(|n| &n.properties),
+    ) {
+        return Err(raisin_error::Error::PermissionDenied(format!(
+            "trusted_token_issuers of '{path}' can only be changed by the operator"
+        )));
+    }
+    Ok(())
+}
+
 /// Check CREATE permission via RLS
 ///
 /// Returns Ok(()) if the operation is allowed, or an error if denied.
@@ -33,6 +61,7 @@ pub async fn check_create_permission(
 
     match auth_opt {
         Some(auth) => {
+            guard_trusted_issuers(&auth, &node.node_type, &node.path, None, Some(node))?;
             use raisin_core::services::rls_filter;
             use raisin_models::permissions::PermissionScope;
             use raisin_storage::{scope::BranchScope, Storage};
@@ -135,6 +164,27 @@ pub async fn check_put_permission(
 
     match auth_opt {
         Some(auth) => {
+            // A caller who does not name the list leaves it as stored (a
+            // write replaces the properties it is given, and the console, the
+            // CLI and setup hooks know nothing of issuers); naming it with
+            // another value is refused.
+            if !auth.is_system && node.node_type == raisin_models::auth::REPO_AUTH_CONFIG_NODE_TYPE
+            {
+                if let Some(stored) =
+                    existing_node.and_then(|e| e.properties.get("trusted_token_issuers"))
+                {
+                    node.properties
+                        .entry("trusted_token_issuers".to_string())
+                        .or_insert_with(|| stored.clone());
+                }
+            }
+            guard_trusted_issuers(
+                &auth,
+                &node.node_type,
+                &node.path,
+                existing_node,
+                Some(node),
+            )?;
             use raisin_core::services::rls_filter;
             use raisin_models::permissions::{Operation, PermissionScope};
             use raisin_storage::{scope::BranchScope, Storage};

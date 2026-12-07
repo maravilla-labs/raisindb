@@ -11,3 +11,4 @@ mod rls;
 
 pub use add_node::add_node;
 pub use put_node::put_node;
+pub(crate) use rls::guard_trusted_issuers;

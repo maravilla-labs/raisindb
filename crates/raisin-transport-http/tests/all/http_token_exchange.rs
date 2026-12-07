@@ -630,15 +630,35 @@ async fn issuer_count(env: &Env) -> usize {
     }
 }
 
+async fn config_prop(env: &Env, key: &str) -> Value {
+    let node = raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(AuthContext::system())
+    .get_by_path(&format!("/config/repos/{REPO}"))
+    .await
+    .unwrap()
+    .unwrap();
+    node.properties
+        .get(key)
+        .map(|v| serde_json::to_value(v).unwrap())
+        .unwrap_or(Value::Null)
+}
+
 /// Whoever can write `trusted_token_issuers` can sign in as anyone: a repo
 /// role, whatever it grants, cannot; the operator can, with a safe address.
+/// Every other field of the config keeps its ordinary permissions.
 #[tokio::test]
 async fn a_repo_role_cannot_register_an_issuer() {
     let env = env("sso-operator-only", true).await;
     // A role that grants everything everywhere in the repo.
     let everything = serde_json::from_value::<HashMap<String, PropertyValue>>(json!({
         "role_id": "everything", "name": "everything", "inherits": [],
-        "permissions": [{ "path": "/**", "operations": ["create", "read", "update", "delete"] }],
+        "permissions": [{ "path": "**", "workspace": "raisin:system", "operations": ["create", "read", "update", "delete"] }],
     }))
     .unwrap();
     let node = |id: &str, path: &str, ty: &str, parent: &str, props| raisin_models::nodes::Node {
@@ -703,9 +723,34 @@ async fn a_repo_role_cannot_register_an_issuer() {
     });
     assert_eq!(issuer_count(&env).await, 1);
 
-    // The role: refused, nothing changes.
+    // The role changes CORS and registration as before; the issuers stay.
+    let (status, text) = send(
+        &env.app,
+        put_config(
+            REPO,
+            &user_key,
+            json!({ "cors_allowed_origins": ["https://app.example"], "allow_registration": true }),
+        ),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "other fields stay writable: {status} {text}"
+    );
+    assert_eq!(issuer_count(&env).await, 1, "the list is untouched");
+    // ... and the values were written.
+    assert_eq!(config_prop(&env, "allow_registration").await, json!(true));
+
+    // The role cannot change, add or remove the issuers: refused, nothing changes.
     let (status, text) = send(&env.app, put_config(REPO, &user_key, evil.clone())).await;
     assert!(!status.is_success(), "{status} {text}");
+    assert_eq!(issuer_count(&env).await, 1, "unchanged");
+    let (status, text) = send(
+        &env.app,
+        put_config(REPO, &user_key, json!({ "trusted_token_issuers": [] })),
+    )
+    .await;
+    assert!(!status.is_success(), "removal is refused: {status} {text}");
     assert_eq!(issuer_count(&env).await, 1, "unchanged");
     // ... and it cannot create a second config carrying one either.
     let create = Request::builder()

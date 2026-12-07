@@ -335,18 +335,6 @@ pub async fn filter_nodes_async(
     out
 }
 
-/// The repo's auth configuration (`raisin:RepoAuthConfig`) names the issuers
-/// whose signed tokens sign people in (`trusted_token_issuers`). Whoever can
-/// write it can mint a session for any address, so it is the OPERATOR's: only
-/// the system context (the management API and the engine itself) may create,
-/// change or delete one, whatever roles, grants or `is_system_admin` a user
-/// holds. Reading it stays an ordinary permission.
-pub const OPERATOR_ONLY_NODE_TYPE: &str = "raisin:RepoAuthConfig";
-
-fn operator_only(node_type: &str, operation: Operation) -> bool {
-    node_type == OPERATOR_ONLY_NODE_TYPE && operation != Operation::Read
-}
-
 /// Check if a user can perform an operation on a node.
 pub fn can_perform(
     node: &Node,
@@ -356,9 +344,6 @@ pub fn can_perform(
 ) -> bool {
     if auth.is_system {
         return true;
-    }
-    if operator_only(&node.node_type, operation) {
-        return false;
     }
     if let Some(allowed) = visitor_zone(auth, scope, &node.path, operation) {
         return allowed;
@@ -396,9 +381,6 @@ pub async fn can_perform_async(
 ) -> bool {
     if auth.is_system {
         return true;
-    }
-    if operator_only(&node.node_type, operation) {
-        return false;
     }
     if let Some(allowed) = visitor_zone(auth, scope, &node.path, operation) {
         return allowed;
@@ -450,9 +432,6 @@ pub fn can_create_at_path(
     if auth.is_system {
         tracing::debug!("RLS: system context - allowing create");
         return true;
-    }
-    if operator_only(node_type, Operation::Create) {
-        return false;
     }
     if let Some(allowed) = visitor_zone(auth, scope, path, Operation::Create) {
         return allowed;

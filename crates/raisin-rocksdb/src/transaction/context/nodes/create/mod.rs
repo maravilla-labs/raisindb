@@ -62,5 +62,6 @@ mod validation;
 
 // Re-export the public API
 pub(crate) use append_label::{next_append_label_tx, record_appended_label_tx};
+pub(crate) use core::guard_trusted_issuers;
 pub use core::{add_node, put_node};
 pub(crate) use tracking::track_reorder;

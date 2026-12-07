@@ -115,6 +115,13 @@ pub async fn delete_node(tx: &RocksDBTransaction, workspace: &str, node_id: &str
     {
         match auth_opt {
             Some(auth) => {
+                super::create::guard_trusted_issuers(
+                    &auth,
+                    &node.node_type,
+                    &node.path,
+                    Some(&node),
+                    None,
+                )?;
                 use raisin_core::services::rls_filter;
                 use raisin_models::permissions::{Operation, PermissionScope};
                 use raisin_storage::{scope::BranchScope, Storage};

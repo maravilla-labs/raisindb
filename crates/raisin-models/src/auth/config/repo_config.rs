@@ -277,6 +277,40 @@ pub fn validate_trusted_issuers(
     Ok(())
 }
 
+/// The node type of the repo's auth configuration.
+pub const REPO_AUTH_CONFIG_NODE_TYPE: &str = "raisin:RepoAuthConfig";
+
+/// `true` when a write would add, change or remove `trusted_token_issuers`.
+///
+/// The list names the issuers whose signed tokens sign people in, so whoever
+/// can change it can mint a session for any address: it is the operator's
+/// (the system context), whatever else a caller may do to the config. `old` is
+/// the stored properties (`None` for a create or a delete's new side), `new`
+/// the properties after the write. Absent, null and an empty list are the same
+/// value, so a write that leaves the list alone is never refused.
+pub fn trusted_issuers_changed(
+    old: Option<&std::collections::HashMap<String, crate::nodes::properties::PropertyValue>>,
+    new: Option<&std::collections::HashMap<String, crate::nodes::properties::PropertyValue>>,
+) -> bool {
+    fn list(
+        props: Option<&std::collections::HashMap<String, crate::nodes::properties::PropertyValue>>,
+    ) -> serde_json::Value {
+        match props
+            .and_then(|p| p.get("trusted_token_issuers"))
+            .map(serde_json::to_value)
+        {
+            Some(Ok(serde_json::Value::Array(items))) if !items.is_empty() => {
+                serde_json::Value::Array(items)
+            }
+            Some(Ok(serde_json::Value::Null)) | None => serde_json::Value::Null,
+            Some(Ok(serde_json::Value::Array(_))) => serde_json::Value::Null,
+            Some(Ok(other)) => other,
+            Some(Err(_)) => serde_json::Value::String("unreadable".into()),
+        }
+    }
+    list(old) != list(new)
+}
+
 #[cfg(test)]
 mod issuer_tests {
     use super::*;
@@ -369,5 +403,41 @@ mod issuer_tests {
         assert!(validate_trusted_issuers(&incomplete, false).is_err());
         let wrong = props(serde_json::json!({ "trusted_token_issuers": "x" }));
         assert!(validate_trusted_issuers(&wrong, false).is_err());
+    }
+
+    #[test]
+    fn a_write_that_leaves_the_issuers_alone_is_not_an_issuer_change() {
+        use crate::nodes::properties::PropertyValue as V;
+        use std::collections::HashMap;
+        let entry = |iss: &str| {
+            V::Array(vec![V::Object(HashMap::from([
+                ("issuer".to_string(), V::String(iss.into())),
+                ("audience".to_string(), V::String("a".into())),
+            ]))])
+        };
+        let with = |v: Option<V>| {
+            let mut m = HashMap::from([("allow_registration".to_string(), V::Boolean(true))]);
+            if let Some(v) = v {
+                m.insert("trusted_token_issuers".to_string(), v);
+            }
+            m
+        };
+        let a = with(Some(entry("https://a")));
+        // same list, other fields: fine
+        assert!(!trusted_issuers_changed(Some(&a), Some(&a.clone())));
+        // absent, null and empty are one value
+        assert!(!trusted_issuers_changed(
+            Some(&with(None)),
+            Some(&with(Some(V::Array(vec![]))))
+        ));
+        assert!(!trusted_issuers_changed(None, Some(&with(Some(V::Null)))));
+        // add, change, remove
+        assert!(trusted_issuers_changed(Some(&with(None)), Some(&a)));
+        assert!(trusted_issuers_changed(
+            Some(&a),
+            Some(&with(Some(entry("https://b"))))
+        ));
+        assert!(trusted_issuers_changed(Some(&a), Some(&with(None))));
+        assert!(trusted_issuers_changed(Some(&a), None));
     }
 }
