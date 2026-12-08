@@ -112,11 +112,22 @@ initial_structure:
             name: "Authenticated User"
             description: "Default role for all authenticated users with social profile access"
             permissions:
-              # Self - full access to own user node
+              # Self - read own user node
               - path: "users/**"
-                operations: ["read", "update"]
+                operations: ["read"]
                 node_types: ["raisin:User"]
                 workspace: "raisin:access_control"
+                condition: "node.id == auth.local_user_id"
+
+              # Self - change own display name, nothing else. The user node's
+              # groups/roles decide the user's rights, so a field list here is
+              # required (the engine refuses principal keys to any grant that
+              # does not name them; rls_filter::fields::PRINCIPAL_KEYS).
+              - path: "users/**"
+                operations: ["update"]
+                node_types: ["raisin:User"]
+                workspace: "raisin:access_control"
+                fields: ["display_name"]
                 condition: "node.id == auth.local_user_id"
 
               # Self - full access to own profile

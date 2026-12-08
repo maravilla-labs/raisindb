@@ -294,6 +294,9 @@ impl<S: TransactionalStorage> Transaction<S> {
                     target_parent,
                 )?;
 
+                self.check_copy_tree(ctx, source_path, target_parent, new_name.as_deref())
+                    .await?;
+
                 ctx.copy_node_tree(
                     &self.workspace_id,
                     source_path,
@@ -408,6 +411,103 @@ impl<S: TransactionalStorage> Transaction<S> {
             rename_descendants(ctx, &self.workspace_id, &old_path, &new_path, actor).await?;
         }
 
+        Ok(())
+    }
+
+    /// RLS for a tree copy. The copy itself is the storage layer's
+    /// (`copy_node_tree`), which writes every node without the transaction's
+    /// per-node checks, so the caller is judged here first, as
+    /// `NodeService::copy_node_tree` judges a direct copy: every source node
+    /// must be readable, and every copy creatable at its new path with the
+    /// keys it carries (`forbidden_create_fields`, which also keeps principal
+    /// nodes to the system and administrators). No auth context is refused,
+    /// as for every other operation of a transaction.
+    async fn check_copy_tree(
+        &self,
+        ctx: &dyn raisin_storage::transactional::TransactionalContext,
+        source_path: &str,
+        target_parent: &str,
+        new_name: Option<&str>,
+    ) -> Result<()> {
+        use crate::services::rls_filter;
+        use raisin_models::permissions::{Operation, PermissionScope};
+        use raisin_storage::{NodeRepository, StorageScope};
+
+        let Some(auth) = &self.auth_context else {
+            return Err(raisin_error::Error::PermissionDenied(
+                "copy_tree requires an auth context".to_string(),
+            ));
+        };
+        if auth.is_system {
+            return Ok(());
+        }
+        let source = ctx
+            .get_node_by_path(&self.workspace_id, source_path)
+            .await?
+            .ok_or_else(|| {
+                raisin_error::Error::NotFound(format!(
+                    "Source node not found at path: {}",
+                    source_path
+                ))
+            })?;
+        let descendants = self
+            .storage
+            .nodes()
+            .deep_children_flat(
+                StorageScope::new(
+                    &self.tenant_id,
+                    &self.repo_id,
+                    &self.branch,
+                    &self.workspace_id,
+                ),
+                &source.path,
+                10_000,
+                None,
+            )
+            .await?;
+        let name = new_name.unwrap_or(&source.name);
+        let target_root = if target_parent == "/" || target_parent.is_empty() {
+            format!("/{name}")
+        } else {
+            format!("{}/{name}", target_parent.trim_end_matches('/'))
+        };
+        let scope = PermissionScope::new(&self.workspace_id, &self.branch);
+        // Graph (`RELATES`) conditions have no resolver here: they fail closed.
+        for node in std::iter::once(&source).chain(descendants.iter()) {
+            if !rls_filter::can_perform_async(node, Operation::Read, auth, &scope, None).await {
+                return Err(raisin_error::Error::PermissionDenied(format!(
+                    "Permission denied: cannot read '{}'",
+                    node.path
+                )));
+            }
+            let rest = node.path.strip_prefix(&source.path).unwrap_or_default();
+            let dest = format!("{target_root}{rest}");
+            if !rls_filter::can_create_at_path_async(&dest, &node.node_type, auth, &scope, None)
+                .await
+            {
+                return Err(raisin_error::Error::PermissionDenied(format!(
+                    "Permission denied: cannot create {} at '{}'",
+                    node.node_type, dest
+                )));
+            }
+            let keys = rls_filter::set_property_keys(&node.properties);
+            let refused = rls_filter::forbidden_create_fields_async(
+                &dest,
+                &node.node_type,
+                &keys,
+                auth,
+                &scope,
+                None,
+            )
+            .await;
+            if !refused.is_empty() {
+                return Err(raisin_error::Error::PermissionDenied(format!(
+                    "Cannot create field(s) {} of node at path '{}': no grant covers them",
+                    refused.join(", "),
+                    dest
+                )));
+            }
+        }
         Ok(())
     }
 

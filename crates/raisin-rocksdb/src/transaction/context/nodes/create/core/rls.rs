@@ -266,6 +266,21 @@ pub async fn check_put_permission(
                         existing.path
                     )));
                 }
+                // A node may not be turned into a user, group or role (or back)
+                // by anyone but the system or a system administrator: the type
+                // change sets or drops every principal key at once.
+                if rls_filter::principal_type_change_refused(
+                    &auth,
+                    &scope,
+                    &existing.path,
+                    &existing.node_type,
+                    &node.node_type,
+                ) {
+                    return Err(raisin_error::Error::PermissionDenied(format!(
+                        "Cannot change the type of '{}' from {} to {}",
+                        existing.path, existing.node_type, node.node_type
+                    )));
+                }
                 // The grants' `fields` / `except_fields` govern what an update may CHANGE,
                 // not only what a read shows (rls_filter::fields).
                 let keys =

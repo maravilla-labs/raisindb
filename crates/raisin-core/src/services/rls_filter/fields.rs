@@ -23,6 +23,15 @@
 //! system context, a system administrator and the visitor zone decide as for
 //! the operation itself.
 //!
+//! PRINCIPAL KEYS. The permission service reads a signed-in user's rights from
+//! the `roles` / `groups` of their own `raisin:User` node, a group's roles from
+//! the group node and a role's grants from the role node, all in
+//! `raisin:access_control` ([`PRINCIPAL_KEYS`]). A grant WITHOUT a field list
+//! does not cover those keys there: only a grant whose `fields` names the key
+//! (a deliberate delegation), the system context or a system administrator may
+//! write them. Without this the stock "update your own user node" grant let
+//! every user add themselves to any group.
+//!
 //! These answer WHICH keys are refused; the caller has already decided that the
 //! operation itself is allowed (`can_perform` / `can_create_at_path`).
 
@@ -180,6 +189,82 @@ pub fn set_property_keys(properties: &HashMap<String, PropertyValue>) -> Vec<Str
     keys
 }
 
+/// The workspace the permission service reads principals from.
+const ACL_WORKSPACE: &str = "raisin:access_control";
+
+/// Per principal node type, the keys that decide someone's rights (or who a
+/// node is): `user_id` / `email` pick the user node a sign-in resolves to,
+/// `status` / `can_login` / `birth_date` gate the account, `groups` / `roles`
+/// / `inherits` / `permissions` are the rights themselves, `role_id` /
+/// `group_id` are what a role or group is found by.
+pub const PRINCIPAL_KEYS: &[(&str, &[&str])] = &[
+    (
+        "raisin:User",
+        &[
+            "user_id",
+            "email",
+            "status",
+            "can_login",
+            "birth_date",
+            "groups",
+            "roles",
+        ],
+    ),
+    ("raisin:Group", &["group_id", "roles"]),
+    ("raisin:Role", &["role_id", "inherits", "permissions"]),
+];
+
+/// The principal keys of `node_type` in the workspace of `scope` (empty
+/// outside `raisin:access_control` or for any other type).
+pub fn principal_keys(scope: &PermissionScope, node_type: &str) -> &'static [&'static str] {
+    if scope.workspace != ACL_WORKSPACE {
+        return &[];
+    }
+    PRINCIPAL_KEYS
+        .iter()
+        .find(|(t, _)| *t == node_type)
+        .map(|(_, k)| *k)
+        .unwrap_or(&[])
+}
+
+/// Whether a write that changes a node's type from `old_type` to `new_type`
+/// turns a node into a principal or a principal into something else, by a
+/// caller who is neither the system nor a system administrator. Such a change
+/// would set or drop every principal key at once.
+pub fn principal_type_change_refused(
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    path: &str,
+    old_type: &str,
+    new_type: &str,
+) -> bool {
+    if old_type == new_type {
+        return false;
+    }
+    if principal_keys(scope, old_type).is_empty() && principal_keys(scope, new_type).is_empty() {
+        return false;
+    }
+    shortcut(auth, scope, path, Operation::Update) != Some(true)
+}
+
+/// Whether `nodes` (a subtree a copy would create) hold a principal node the
+/// caller may not create as a copy: the path of the first one. A copy writes a
+/// node's every key at once, so only the system and a system administrator
+/// copy principals.
+pub fn principal_copy_refused<'a>(
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    nodes: impl IntoIterator<Item = &'a Node>,
+) -> Option<String> {
+    nodes
+        .into_iter()
+        .find(|n| {
+            !principal_keys(scope, &n.node_type).is_empty()
+                && shortcut(auth, scope, &n.path, Operation::Create) != Some(true)
+        })
+        .map(|n| n.path.clone())
+}
+
 /// The unrestricted verdict, or `None` when the grants must be read.
 fn shortcut(
     auth: &AuthContext,
@@ -201,13 +286,21 @@ fn shortcut(
 }
 
 /// The keys of `keys` that none of `grants` covers. A grant without a field
-/// list covers all of them.
-fn uncovered(keys: &[String], grants: &[&Permission]) -> Vec<String> {
-    if grants.iter().any(|g| !g.restricts_fields()) {
-        return Vec::new();
-    }
+/// list covers all of them, except the `principal` keys: one of those is
+/// covered only by a grant whose `fields` names it.
+fn uncovered(keys: &[String], grants: &[&Permission], principal: &[&str]) -> Vec<String> {
     keys.iter()
-        .filter(|k| !grants.iter().any(|g| g.allows_field(k)))
+        .filter(|k| {
+            if principal.contains(&k.as_str()) {
+                !grants
+                    .iter()
+                    .any(|g| g.fields.as_ref().is_some_and(|f| f.iter().any(|f| f == *k)))
+            } else {
+                !grants
+                    .iter()
+                    .any(|g| !g.restricts_fields() || g.allows_field(k))
+            }
+        })
         .cloned()
         .collect()
 }
@@ -239,7 +332,7 @@ pub fn forbidden_update_fields(
                 None => true,
             })
             .collect();
-    uncovered(keys, &grants)
+    uncovered(keys, &grants, principal_keys(scope, &existing.node_type))
 }
 
 /// Async counterpart to [`forbidden_update_fields`] (graph `RELATES`
@@ -272,7 +365,7 @@ pub async fn forbidden_update_fields_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants)
+    uncovered(keys, &grants, principal_keys(scope, &existing.node_type))
 }
 
 /// The create grants that admit a node of `node_type` at `path`, conditions
@@ -323,7 +416,7 @@ pub fn forbidden_create_fields(
             None => true,
         })
         .collect();
-    uncovered(keys, &grants)
+    uncovered(keys, &grants, principal_keys(scope, node_type))
 }
 
 /// Async counterpart to [`forbidden_create_fields`].
@@ -357,5 +450,5 @@ pub async fn forbidden_create_fields_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants)
+    uncovered(keys, &grants, principal_keys(scope, node_type))
 }

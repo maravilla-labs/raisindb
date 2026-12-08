@@ -11,8 +11,9 @@ mod matching;
 pub use fields::{
     changed_property_keys, forbidden_create_fields, forbidden_create_fields_async,
     forbidden_update_fields, forbidden_update_fields_async, keep_stored_values,
+    principal_copy_refused, principal_keys, principal_type_change_refused,
     property_path_write_keys, representation_only_keys, same_value, set_property_keys,
-    SERVER_STAMPED_KEYS,
+    PRINCIPAL_KEYS, SERVER_STAMPED_KEYS,
 };
 
 use raisin_models::auth::AuthContext;
@@ -582,5 +583,7 @@ fn candidate_node(path: &str, node_type: &str) -> Node {
     }
 }
 
+#[cfg(test)]
+mod principal_tests;
 #[cfg(test)]
 mod tests;

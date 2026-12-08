@@ -133,6 +133,33 @@ fn path_of(p: &PropertyValue) -> String {
     }
 }
 
+/// The definition's grants as shipped before the self-update grant on one's
+/// own `raisin:User` node was split off with a field list: one grant, read and
+/// update, every field.
+fn before_self_update_split(perms: Vec<PropertyValue>) -> Vec<PropertyValue> {
+    let is_self = |o: &HashMap<String, PropertyValue>| {
+        path_of(&PropertyValue::Object(o.clone())) == "users/**"
+            && matches!(o.get("condition"), Some(PropertyValue::String(c)) if c == "node.id == auth.local_user_id")
+    };
+    perms
+        .into_iter()
+        .filter_map(|p| match p {
+            PropertyValue::Object(o) if is_self(&o) && o.contains_key("fields") => None,
+            PropertyValue::Object(mut o) if is_self(&o) => {
+                o.insert(
+                    "operations".to_string(),
+                    PropertyValue::Array(vec![
+                        PropertyValue::String("read".to_string()),
+                        PropertyValue::String("update".to_string()),
+                    ]),
+                );
+                Some(PropertyValue::Object(o))
+            }
+            other => Some(other),
+        })
+        .collect()
+}
+
 /// The definition's whole-inbox grant (read, update, delete).
 fn inbox_grant(def: &Props) -> PropertyValue {
     perms(def)
@@ -337,10 +364,11 @@ async fn an_old_shipped_definition_is_replaced() {
     let repo = MemoryUpdateRepo::default();
     let defs = definitions();
     let def = definition_of(&defs);
-    // The first release had no create grant in the inbox.
+    // The first release had no create grant in the inbox (and one read+update
+    // grant on one's own user node, no field list).
     let old = with_perms(
         &def,
-        perms(&def)
+        before_self_update_split(perms(&def))
             .into_iter()
             .filter(|p| {
                 !(path_of(p) == "users/**/inbox/**"

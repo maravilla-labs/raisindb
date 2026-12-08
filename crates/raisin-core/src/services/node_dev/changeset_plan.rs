@@ -474,12 +474,20 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
                     ..loc(&ws, &r.node)
                 });
                 p.after_path = Some(dest);
-                p.descendants = self
-                    .descendants(scope, &ws, &r.node.path)
-                    .await?
-                    .iter()
-                    .map(|d| loc(&ws, d))
-                    .collect();
+                let descendants = self.descendants(scope, &ws, &r.node.path).await?;
+                // The copy is the storage layer's and writes every key of every
+                // node: a user, group or role is copied only by the system or
+                // a system administrator (rls_filter::PRINCIPAL_KEYS).
+                if let Some(path) = rls_filter::principal_copy_refused(
+                    auth,
+                    &perm,
+                    std::iter::once(&r.node).chain(descendants.iter()),
+                ) {
+                    return Err(NodeDevError::forbidden(format!(
+                        "permission denied: copy the principal node {ws}:{path}"
+                    )));
+                }
+                p.descendants = descendants.iter().map(|d| loc(&ws, d)).collect();
                 Ok(Ok(p))
             }
             ChangeOp::Delete {

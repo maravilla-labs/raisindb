@@ -1,0 +1,347 @@
+//! A user may not write what decides their own rights (rls_filter::PRINCIPAL_KEYS), through the
+//! transaction's `put_node` / `add_node` (every SQL, API and function write) and a transaction's
+//! tree copy. The grants are the WIDE ones an older stock `authenticated_user` shipped ("full access
+//! to own user node", "own outbox: full CRUD"), so the guard holds where the role was never resynced.
+
+use crate::RocksDBStorage;
+use raisin_context::RepositoryConfig;
+use raisin_core::services::workspace_service::WorkspaceService;
+use raisin_models::auth::AuthContext;
+use raisin_models::nodes::properties::PropertyValue;
+use raisin_models::nodes::types::node_type::NodeType;
+use raisin_models::nodes::Node;
+use raisin_models::permissions::{Operation, Permission, ResolvedPermissions};
+use raisin_models::workspace::Workspace;
+use raisin_storage::scope::{BranchScope, StorageScope};
+use raisin_storage::transactional::TransactionalStorage;
+use raisin_storage::{
+    BranchRepository, CommitMetadata, NodeRepository, NodeTypeRepository, RegistryRepository,
+    RepositoryManagementRepository, Storage,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const T: &str = "pw-t";
+const R: &str = "pw-r";
+const B: &str = "main";
+const WS: &str = "raisin:access_control";
+const HOME: &str = "/users/u_alice";
+
+async fn storage() -> (tempfile::TempDir, Arc<RocksDBStorage>) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Arc::new(RocksDBStorage::new(dir.path()).unwrap());
+    s.registry()
+        .register_tenant(T, HashMap::new())
+        .await
+        .unwrap();
+    s.repository_management()
+        .create_repository(
+            T,
+            R,
+            RepositoryConfig {
+                default_language: "en".into(),
+                supported_languages: vec!["en".into()],
+                locale_fallback_chains: HashMap::new(),
+                default_branch: B.into(),
+                description: None,
+                tags: HashMap::new(),
+                localized_names: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    s.branches()
+        .create_branch(T, R, B, "system", None, None, false, false)
+        .await
+        .unwrap();
+    for name in [
+        "raisin:Folder",
+        "raisin:User",
+        "raisin:Role",
+        "raisin:Message",
+    ] {
+        let nt: NodeType = serde_json::from_value(serde_json::json!({
+            "name": name, "strict": false, "allowed_children": ["*"]
+        }))
+        .unwrap();
+        s.node_types()
+            .upsert(
+                BranchScope::new(T, R, B),
+                nt,
+                CommitMetadata::system("seed"),
+            )
+            .await
+            .unwrap();
+    }
+    let mut w = Workspace::new(WS.to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(s.clone()).put(T, R, w).await.unwrap();
+    (dir, s)
+}
+
+/// Alice with the wide grants of the old stock role.
+fn alice(is_system_admin: bool) -> AuthContext {
+    AuthContext::for_user("alice-identity")
+        .with_permissions(ResolvedPermissions {
+            user_id: "alice".to_string(),
+            email: None,
+            direct_roles: vec![],
+            group_roles: vec![],
+            effective_roles: vec![],
+            groups: vec![],
+            permissions: vec![
+                Permission::new("users/**", vec![Operation::Read, Operation::Update])
+                    .with_node_types(vec!["raisin:User".to_string()])
+                    .with_condition("node.id == auth.local_user_id"),
+                Permission::new(
+                    "users/**/outbox/**",
+                    vec![
+                        Operation::Create,
+                        Operation::Read,
+                        Operation::Update,
+                        Operation::Delete,
+                    ],
+                )
+                .with_condition("node.path.startsWith(auth.home)"),
+                Permission::new("roles/**", vec![Operation::Read]),
+            ],
+            is_system_admin,
+            home: Some(HOME.to_string()),
+            resolved_at: None,
+        })
+        .with_local_user_id("alice")
+        .with_home(HOME)
+}
+
+async fn begin(
+    s: &RocksDBStorage,
+    auth: AuthContext,
+) -> raisin_error::Result<Box<dyn raisin_storage::transactional::TransactionalContext>> {
+    let tx = s.begin_context().await?;
+    tx.set_tenant_repo(T, R)?;
+    tx.set_branch(B)?;
+    tx.set_actor("tester")?;
+    tx.set_auth_context(auth)?;
+    tx.set_validate_schema(false)?;
+    Ok(tx)
+}
+
+async fn put(s: &RocksDBStorage, auth: AuthContext, node: &Node) -> raisin_error::Result<()> {
+    let tx = begin(s, auth).await?;
+    tx.put_node(WS, node).await?;
+    tx.commit().await
+}
+
+async fn add(s: &RocksDBStorage, auth: AuthContext, node: &Node) -> raisin_error::Result<()> {
+    let tx = begin(s, auth).await?;
+    tx.add_node(WS, node).await?;
+    tx.commit().await
+}
+
+fn node(id: &str, path: &str, node_type: &str, props: &[(&str, PropertyValue)]) -> Node {
+    let (parent, name) = path.rsplit_once('/').unwrap();
+    Node {
+        id: id.into(),
+        name: name.into(),
+        path: path.into(),
+        parent: Some(if parent.is_empty() { "/" } else { parent }.into()),
+        node_type: node_type.into(),
+        properties: props
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn s(v: &str) -> PropertyValue {
+    PropertyValue::String(v.into())
+}
+
+fn list(v: &[&str]) -> PropertyValue {
+    PropertyValue::Array(v.iter().map(|x| s(x)).collect())
+}
+
+async fn seed(st: &RocksDBStorage) {
+    let sys = AuthContext::system();
+    for n in [
+        node("users", "/users", "raisin:Folder", &[]),
+        node("roles", "/roles", "raisin:Folder", &[]),
+        node(
+            "alice",
+            HOME,
+            "raisin:User",
+            &[
+                ("user_id", s("alice-identity")),
+                ("display_name", s("Alice")),
+                ("groups", list(&[])),
+                ("roles", list(&["authenticated_user"])),
+            ],
+        ),
+        node("outbox", &format!("{HOME}/outbox"), "raisin:Folder", &[]),
+        node(
+            "admin-role",
+            "/roles/admin",
+            "raisin:Role",
+            &[("role_id", s("admin")), ("permissions", list(&[]))],
+        ),
+    ] {
+        add(st, sys.clone(), &n).await.unwrap();
+    }
+}
+
+async fn read(st: &RocksDBStorage, path: &str) -> Option<Node> {
+    st.nodes()
+        .get_by_path(StorageScope::new(T, R, B, WS), path, None)
+        .await
+        .unwrap()
+}
+
+fn denied<T>(r: raisin_error::Result<T>) -> bool {
+    matches!(r, Err(raisin_error::Error::PermissionDenied(_)))
+}
+
+#[tokio::test]
+async fn a_user_cannot_add_a_group_or_role_to_their_own_node() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let stored = read(&st, HOME).await.unwrap();
+    for (key, value) in [
+        ("groups", list(&["admins"])),
+        ("roles", list(&["system_admin"])),
+        ("user_id", s("someone-else")),
+        ("status", s("active")),
+    ] {
+        let mut n = stored.clone();
+        n.properties.insert(key.into(), value);
+        assert!(denied(put(&st, alice(false), &n).await), "{key} refused");
+    }
+    let now = read(&st, HOME).await.unwrap();
+    assert_eq!(
+        now.properties, stored.properties,
+        "nothing of the refused writes landed"
+    );
+
+    // What is not a principal key stays the user's.
+    let mut n = stored.clone();
+    n.properties.insert("display_name".into(), s("Alice B."));
+    put(&st, alice(false), &n).await.unwrap();
+    assert_eq!(
+        read(&st, HOME)
+            .await
+            .unwrap()
+            .properties
+            .get("display_name"),
+        Some(&s("Alice B."))
+    );
+}
+
+#[tokio::test]
+async fn an_administrator_and_the_system_still_change_groups() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let mut n = read(&st, HOME).await.unwrap();
+    n.properties.insert("groups".into(), list(&["editors"]));
+    put(&st, alice(true), &n).await.unwrap();
+    n.properties
+        .insert("groups".into(), list(&["editors", "x"]));
+    put(&st, AuthContext::system(), &n).await.unwrap();
+    assert_eq!(
+        read(&st, HOME).await.unwrap().properties.get("groups"),
+        Some(&list(&["editors", "x"]))
+    );
+}
+
+#[tokio::test]
+async fn a_user_cannot_make_a_role_in_their_outbox() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let role = node(
+        "evil",
+        &format!("{HOME}/outbox/evil"),
+        "raisin:Role",
+        &[("role_id", s("admin")), ("permissions", list(&[]))],
+    );
+    assert!(denied(add(&st, alice(false), &role).await));
+
+    // Nor turn an outbox folder into one.
+    let folder = node("f", &format!("{HOME}/outbox/f"), "raisin:Folder", &[]);
+    add(&st, alice(false), &folder).await.unwrap();
+    let mut as_role = folder.clone();
+    as_role.node_type = "raisin:Role".into();
+    assert!(denied(put(&st, alice(false), &as_role).await));
+    assert_eq!(
+        read(&st, &folder.path).await.unwrap().node_type,
+        "raisin:Folder"
+    );
+
+    // Ordinary outbox content is untouched by the guard.
+    let msg = node(
+        "m",
+        &format!("{HOME}/outbox/m"),
+        "raisin:Message",
+        &[("body", s("hi"))],
+    );
+    add(&st, alice(false), &msg).await.unwrap();
+}
+
+fn tx(
+    st: &Arc<RocksDBStorage>,
+    auth: Option<AuthContext>,
+) -> raisin_core::Transaction<RocksDBStorage> {
+    let t = raisin_core::Transaction::new(st.clone(), T.into(), R.into(), B.into(), WS.into());
+    match auth {
+        Some(a) => t.with_auth_context(a),
+        None => t,
+    }
+}
+
+#[tokio::test]
+async fn a_transaction_copy_tree_is_judged_like_a_direct_copy() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let outbox = format!("{HOME}/outbox");
+
+    // A role copied into the outbox (where the user could then edit it) is refused.
+    let mut t = tx(&st, Some(alice(false)));
+    t.copy_tree("/roles/admin".into(), outbox.clone(), Some("mine".into()));
+    assert!(denied(t.commit("copy", "alice").await));
+    assert!(read(&st, &format!("{outbox}/mine")).await.is_none());
+
+    // Without an auth context nothing is copied (deny by default, as for every other op).
+    let mut t = tx(&st, None);
+    t.copy_tree("/roles/admin".into(), outbox.clone(), Some("mine".into()));
+    assert!(denied(t.commit("copy", "anyone").await));
+
+    // Ordinary content the user may read and create still copies.
+    add(
+        &st,
+        alice(false),
+        &node(
+            "d",
+            &format!("{outbox}/draft"),
+            "raisin:Message",
+            &[("body", s("x"))],
+        ),
+    )
+    .await
+    .unwrap();
+    let mut t = tx(&st, Some(alice(false)));
+    t.copy_tree(
+        format!("{outbox}/draft"),
+        outbox.clone(),
+        Some("draft2".into()),
+    );
+    t.commit("copy", "alice").await.unwrap();
+    assert!(read(&st, &format!("{outbox}/draft2")).await.is_some());
+
+    // The system copies anything.
+    let mut t = tx(&st, Some(AuthContext::system()));
+    t.copy_tree(
+        "/roles/admin".into(),
+        "/roles".into(),
+        Some("admin2".into()),
+    );
+    t.commit("copy", "system").await.unwrap();
+    assert!(read(&st, "/roles/admin2").await.is_some());
+}

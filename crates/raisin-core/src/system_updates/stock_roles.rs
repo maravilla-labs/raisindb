@@ -85,6 +85,10 @@ pub(crate) const SHIPPED: &[(&str, &str)] = &[
         "7e1404234988ca639e02a8520536df5b2ef4893fbc5f3de6bacde6ba022231f2",
     ),
     (
+        "/roles/authenticated_user",
+        "60e413b5735fc7711c5a2151687288fecc2fb3cf83a67fb992c40190517c63f8",
+    ),
+    (
         "/roles/system_admin",
         "90f4580fbd4f1ef73abe13513785208749ae42fe3295a7658298dad32ece8153",
     ),
