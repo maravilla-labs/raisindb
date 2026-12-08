@@ -1033,3 +1033,20 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod function_type_tests {
+    /// `raisin:Function` is strict: a metadata key it does not declare makes the
+    /// node impossible to save, whatever the engine would do with it.
+    #[test]
+    fn a_function_may_declare_requires_admin() {
+        let function = super::load_global_nodetypes()
+            .into_iter()
+            .find(|t| t.name == "raisin:Function")
+            .expect("raisin:Function is built in");
+        let declared = function.properties.unwrap_or_default();
+        assert!(declared
+            .iter()
+            .any(|p| p.name.as_deref() == Some("requiresAdmin")));
+    }
+}

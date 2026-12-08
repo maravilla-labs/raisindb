@@ -16,7 +16,8 @@ icon: function-square
 # `description` also takes `Vector`: it is authored intent prose, and functions
 # are written once and edited rarely, so an embedding per revision is cheap.
 # `Vector` is inert until an embedder is configured.
-version: 3
+# v4: `requiresAdmin`. The engine has long read it, but this strict type rejected it, so no function could declare it.
+version: 4
 strict: true
 indexable: true
 index_types: [Property, Fulltext, Vector]
@@ -84,6 +85,15 @@ properties:
       be RLS-scoped to the caller and it will find nothing to act on. Audit
       existing write-verb functions for this before relying on the new
       default.
+
+  - name: requiresAdmin
+    type: Boolean
+    required: false
+    title: Requires Admin
+    description: |
+      Lets this function use `raisin.admin.*`. Its `admin.nodes.get` and
+      `admin.nodes.getById` read as the system, past row-level security;
+      writes keep the function's own rights. Only an administrator may set it.
 
   - name: enabled
     type: Boolean
