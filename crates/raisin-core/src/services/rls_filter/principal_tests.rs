@@ -233,22 +233,22 @@ fn a_node_cannot_be_turned_into_a_principal() {
         &auth,
         &scope(),
         &format!("{HOME}/outbox/x"),
-        "raisin:Folder",
-        "raisin:Role"
+        ("raisin:Folder", &[]),
+        ("raisin:Role", &[])
     ));
     assert!(!principal_type_change_refused(
         &auth,
         &scope(),
         &format!("{HOME}/outbox/x"),
-        "raisin:Folder",
-        "raisin:Folder"
+        ("raisin:Folder", &[]),
+        ("raisin:Folder", &[])
     ));
     assert!(!principal_type_change_refused(
         &AuthContext::system(),
         &scope(),
         "/roles/x",
-        "raisin:Folder",
-        "raisin:Role"
+        ("raisin:Folder", &[]),
+        ("raisin:Role", &[])
     ));
 }
 
@@ -354,4 +354,70 @@ fn an_agent_s_rights_are_admin_only_in_any_workspace() {
     assert!(
         forbidden_update_fields(&agent, &keys(&["system_prompt"]), &editor, &functions).is_empty()
     );
+}
+
+#[test]
+fn a_subtype_of_an_agent_is_guarded_like_one() {
+    let functions = PermissionScope::new("functions", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![
+                raisin_models::permissions::Operation::Create,
+                raisin_models::permissions::Operation::Update,
+            ],
+        )],
+        false,
+    );
+    let k = keys(&[
+        "allow_anonymous",
+        "anonymous",
+        "execution_context",
+        "groups",
+        "roles",
+    ]);
+    let supertypes = vec!["raisin:AIAgent".to_string()];
+
+    // A stored node of a type that extends raisin:AIAgent (stamped membership).
+    let mut helper = own_user_node();
+    helper.node_type = "acme:HelpdeskAgent".to_string();
+    helper.path = "/agents/helpdesk".to_string();
+    helper.workspace = Some("functions".to_string());
+    helper.properties.insert(
+        "$supertypes".to_string(),
+        PropertyValue::Array(vec![s("raisin:AIAgent")]),
+    );
+    assert!(is_agent(&helper));
+    assert_eq!(forbidden_update_fields(&helper, &k, &editor, &functions), k);
+    assert!(
+        forbidden_update_fields(&helper, &keys(&["system_prompt"]), &editor, &functions).is_empty()
+    );
+
+    // Created as that subtype (the membership resolved from its type).
+    assert_eq!(
+        forbidden_create_fields_for(
+            "/agents/x",
+            "acme:HelpdeskAgent",
+            &supertypes,
+            &k,
+            &editor,
+            &functions
+        ),
+        k
+    );
+    // Turned into one.
+    assert!(principal_type_change_refused(
+        &editor,
+        &functions,
+        "/agents/x",
+        ("raisin:Folder", &[]),
+        ("acme:HelpdeskAgent", &supertypes)
+    ));
+    // Moved.
+    assert!(principal_move_refused(&editor, &functions, [&helper]).is_some());
+
+    // Not an agent: an ordinary node with a `roles` field.
+    helper.properties.remove("$supertypes");
+    assert!(!is_agent(&helper));
+    assert!(forbidden_update_fields(&helper, &keys(&["roles"]), &editor, &functions).is_empty());
 }

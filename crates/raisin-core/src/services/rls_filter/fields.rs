@@ -234,29 +234,81 @@ pub const PRINCIPAL_KEYS: &[(&str, &[&str])] = &[
 ];
 
 /// The configured agent (`raisin:AIAgent`, from the ai-tools package, in
-/// `functions`): the node `agent_auth::resolve_agent_context` reads.
-const AI_AGENT_KEYS: &[&str] = &["roles", "groups", "anonymous", "execution_context"];
+/// `functions`): the node `agent_auth::resolve_agent_context` reads. Its
+/// `allow_anonymous` / `anonymous` decide what an anonymous visitor's tools
+/// may do.
+const AI_AGENT_KEYS: &[&str] = &[
+    "roles",
+    "groups",
+    "allow_anonymous",
+    "anonymous",
+    "execution_context",
+];
+
+/// Every agent node type: a node that is one of these (its own type, an
+/// `extends` ancestor or a mixin, see [`Node::is_a`]) is an agent, and only an
+/// agent is run as one (`agent_auth`).
+pub const AGENT_TYPES: &[&str] = &["raisin:Agent", "raisin:AIAgent"];
 
 /// Principal types whose keys are protected in EVERY workspace: an agent is
 /// resolved from whatever workspace it is configured in, not only from
 /// `raisin:access_control`.
-const PRINCIPAL_ANYWHERE: &[&str] = &["raisin:Agent", "raisin:AIAgent"];
+const PRINCIPAL_ANYWHERE: &[&str] = AGENT_TYPES;
 
-/// The principal keys of `node_type` in the workspace of `scope` (empty
-/// for any other type, and outside `raisin:access_control` for every type but
-/// those of [`PRINCIPAL_ANYWHERE`]).
-pub fn principal_keys(scope: &PermissionScope, node_type: &str) -> &'static [&'static str] {
-    if scope.workspace != ACL_WORKSPACE && !PRINCIPAL_ANYWHERE.contains(&node_type) {
+/// Whether `node` is an agent (by type, supertype or mixin).
+pub fn is_agent(node: &Node) -> bool {
+    AGENT_TYPES.iter().any(|t| node.is_a(t))
+}
+
+/// The principal type a node of `node_type` with the membership set
+/// `supertypes` (its `extends` ancestors and mixins) is: the most specific
+/// first, so a `raisin:Agent` (which extends `raisin:User`) is an agent.
+fn principal_type_of(node_type: &str, supertypes: &[String]) -> Option<&'static str> {
+    let is = |t: &str| node_type == t || supertypes.iter().any(|s| s == t);
+    [
+        "raisin:AIAgent",
+        "raisin:Agent",
+        "raisin:User",
+        "raisin:Group",
+        "raisin:Role",
+    ]
+    .into_iter()
+    .find(|t| is(t))
+}
+
+/// The principal keys of a node of `node_type` with the membership set
+/// `supertypes`, in the workspace of `scope` (empty for any other type, and
+/// outside `raisin:access_control` for every type but an agent). A subtype
+/// or a type that mixes a principal type in has its keys.
+pub fn principal_keys_of(
+    scope: &PermissionScope,
+    node_type: &str,
+    supertypes: &[String],
+) -> &'static [&'static str] {
+    let Some(kind) = principal_type_of(node_type, supertypes) else {
+        return &[];
+    };
+    if scope.workspace != ACL_WORKSPACE && !PRINCIPAL_ANYWHERE.contains(&kind) {
         return &[];
     }
-    if node_type == "raisin:AIAgent" {
+    if kind == "raisin:AIAgent" {
         return AI_AGENT_KEYS;
     }
     PRINCIPAL_KEYS
         .iter()
-        .find(|(t, _)| *t == node_type)
+        .find(|(t, _)| *t == kind)
         .map(|(_, k)| *k)
         .unwrap_or(&[])
+}
+
+/// [`principal_keys_of`] by the type name alone (no supertypes known).
+pub fn principal_keys(scope: &PermissionScope, node_type: &str) -> &'static [&'static str] {
+    principal_keys_of(scope, node_type, &[])
+}
+
+/// The principal keys of a stored node (its stamped membership set).
+fn node_principal_keys(scope: &PermissionScope, node: &Node) -> &'static [&'static str] {
+    principal_keys_of(scope, &node.node_type, &node.effective_supertypes())
 }
 
 /// Whether a write that changes a node's type from `old_type` to `new_type`
@@ -267,13 +319,15 @@ pub fn principal_type_change_refused(
     auth: &AuthContext,
     scope: &PermissionScope,
     path: &str,
-    old_type: &str,
-    new_type: &str,
+    old: (&str, &[String]),
+    new: (&str, &[String]),
 ) -> bool {
-    if old_type == new_type {
+    if old.0 == new.0 {
         return false;
     }
-    if principal_keys(scope, old_type).is_empty() && principal_keys(scope, new_type).is_empty() {
+    if principal_keys_of(scope, old.0, old.1).is_empty()
+        && principal_keys_of(scope, new.0, new.1).is_empty()
+    {
         return false;
     }
     shortcut(auth, scope, path, Operation::Update) != Some(true)
@@ -313,7 +367,7 @@ fn first_principal<'a>(
     nodes
         .into_iter()
         .find(|n| {
-            !principal_keys(scope, &n.node_type).is_empty()
+            !node_principal_keys(scope, n).is_empty()
                 && shortcut(auth, scope, &n.path, op) != Some(true)
         })
         .map(|n| n.path.clone())
@@ -386,7 +440,7 @@ pub fn forbidden_update_fields(
                 None => true,
             })
             .collect();
-    uncovered(keys, &grants, principal_keys(scope, &existing.node_type))
+    uncovered(keys, &grants, node_principal_keys(scope, existing))
 }
 
 /// Async counterpart to [`forbidden_update_fields`] (graph `RELATES`
@@ -419,7 +473,7 @@ pub async fn forbidden_update_fields_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants, principal_keys(scope, &existing.node_type))
+    uncovered(keys, &grants, node_principal_keys(scope, existing))
 }
 
 /// The create grants that admit a node of `node_type` at `path`, conditions
@@ -443,10 +497,25 @@ fn create_grants<'a>(
         .collect()
 }
 
-/// Which of `keys` a new node of `node_type` at `path` may NOT set (a create).
+/// Which of `keys` a new node of `node_type` at `path` may NOT set (a create),
+/// by the type name alone. Prefer [`forbidden_create_fields_for`] wherever the
+/// type's membership set is known: a subtype of a principal type is one.
 pub fn forbidden_create_fields(
     path: &str,
     node_type: &str,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+) -> Vec<String> {
+    forbidden_create_fields_for(path, node_type, &[], keys, auth, scope)
+}
+
+/// [`forbidden_create_fields`] for a type whose membership set (`extends`
+/// ancestors and mixins) is `supertypes`.
+pub fn forbidden_create_fields_for(
+    path: &str,
+    node_type: &str,
+    supertypes: &[String],
     keys: &[String],
     auth: &AuthContext,
     scope: &PermissionScope,
@@ -470,13 +539,30 @@ pub fn forbidden_create_fields(
             None => true,
         })
         .collect();
-    uncovered(keys, &grants, principal_keys(scope, node_type))
+    uncovered(
+        keys,
+        &grants,
+        principal_keys_of(scope, node_type, supertypes),
+    )
 }
 
 /// Async counterpart to [`forbidden_create_fields`].
 pub async fn forbidden_create_fields_async(
     path: &str,
     node_type: &str,
+    keys: &[String],
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    resolver: Option<&dyn RelationResolver>,
+) -> Vec<String> {
+    forbidden_create_fields_for_async(path, node_type, &[], keys, auth, scope, resolver).await
+}
+
+/// Async counterpart to [`forbidden_create_fields_for`].
+pub async fn forbidden_create_fields_for_async(
+    path: &str,
+    node_type: &str,
+    supertypes: &[String],
     keys: &[String],
     auth: &AuthContext,
     scope: &PermissionScope,
@@ -504,5 +590,9 @@ pub async fn forbidden_create_fields_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants, principal_keys(scope, node_type))
+    uncovered(
+        keys,
+        &grants,
+        principal_keys_of(scope, node_type, supertypes),
+    )
 }

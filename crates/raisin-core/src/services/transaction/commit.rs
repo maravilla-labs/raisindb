@@ -491,9 +491,10 @@ impl<S: TransactionalStorage> Transaction<S> {
                 )));
             }
             let keys = rls_filter::set_property_keys(&node.properties);
-            let refused = rls_filter::forbidden_create_fields_async(
+            let refused = rls_filter::forbidden_create_fields_for_async(
                 &dest,
                 &node.node_type,
+                &node.effective_supertypes(),
                 &keys,
                 auth,
                 &scope,

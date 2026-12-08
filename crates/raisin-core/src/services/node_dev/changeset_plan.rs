@@ -495,9 +495,10 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
                         rls_filter::can_create_at_path(&to, &n.node_type, auth, &perm),
                         &format!("create at {ws}:{to}"),
                     )?;
-                    let refused = rls_filter::forbidden_create_fields(
+                    let refused = rls_filter::forbidden_create_fields_for(
                         &to,
                         &n.node_type,
+                        &n.effective_supertypes(),
                         &rls_filter::set_property_keys(&n.properties),
                         auth,
                         &perm,

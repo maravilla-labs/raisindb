@@ -188,15 +188,60 @@ async fn an_agent_without_a_known_execution_context_never_runs_as_the_system() {
 }
 
 #[tokio::test]
-async fn asking_for_own_rights_with_no_grants_falls_back_rather_than_locking_out() {
+async fn asking_for_own_rights_with_no_grants_runs_as_the_caller_or_not_at_all() {
     let storage = Arc::new(InMemoryStorage::default());
     seed_agent(&storage, "/agents/bot", "agent", &[]).await;
+    seed_agent(&storage, "/agents/asks-user", "user", &[]).await;
 
-    assert!(
-        resolve(&storage, "/agents/bot").await.unwrap().is_none(),
-        "an agent that could do nothing at all is a silent, baffling failure; \
-         the caller's context stands and the resolver logs why",
+    // No caller to fall back to (a timer, an API flow): refused, not system.
+    for path in ["/agents/bot", "/agents/asks-user"] {
+        assert!(resolve(&storage, path).await.is_err(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_node_at_an_agent_path_that_is_not_an_agent_does_not_run_as_one() {
+    let storage = Arc::new(InMemoryStorage::default());
+    seed_role(&storage).await;
+    let mut props = HashMap::new();
+    props.insert("execution_context".to_string(), s("agent"));
+    props.insert("roles".to_string(), list(&["ticket_reader"]));
+    put(
+        &storage,
+        FUNCTIONS,
+        node("/agents/bot", "raisin:Folder", props),
+    )
+    .await;
+
+    let err = resolve(&storage, "/agents/bot")
+        .await
+        .expect_err("a folder is not an agent");
+    assert!(err.contains("not an agent"), "{err}");
+}
+
+#[tokio::test]
+async fn a_subtype_of_an_ai_agent_runs_as_an_agent() {
+    let storage = Arc::new(InMemoryStorage::default());
+    seed_role(&storage).await;
+    let mut props = HashMap::new();
+    props.insert("execution_context".to_string(), s("agent"));
+    props.insert("roles".to_string(), list(&["ticket_reader"]));
+    props.insert(
+        "$supertypes".to_string(),
+        PropertyValue::Array(vec![s("raisin:AIAgent")]),
     );
+    put(
+        &storage,
+        FUNCTIONS,
+        node("/agents/bot", "acme:HelpdeskAgent", props),
+    )
+    .await;
+
+    let ctx = resolve(&storage, "/agents/bot")
+        .await
+        .expect("resolves")
+        .expect("its own rights");
+    assert!(ctx.permissions().is_some());
 }
 
 #[tokio::test]

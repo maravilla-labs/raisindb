@@ -121,13 +121,13 @@ pub fn is_visitor_identity(id: Option<&str>) -> bool {
 ///
 /// * `Ok(Some(ctx))` — the agent runs under its own resolved permissions, or
 ///   the resolved triggering user's.
-/// * `Ok(None)` — the agent did not ask for elevated/caller rights, asked but
-///   was granted nothing, or asked for `CallerRights` with no resolvable
-///   identity; the caller keeps whatever system context it would have used.
-///   An agent that may do NOTHING is a silent, baffling failure, so an empty
-///   grant list is treated as "not configured" rather than as a lockout.
-/// * `Err(_)` — the rights could not be resolved. The caller must FAIL CLOSED:
-///   quietly inheriting system privileges is the one outcome nobody notices.
+/// * `Ok(None)` — the agent says `execution_context: "system"` (or no agent
+///   is at the path, for a signed-in caller); the caller keeps its context.
+/// * `Err(_)` — the rights could not be resolved: the node is not an agent,
+///   or it runs with its caller's rights (`"user"`, a missing or unknown
+///   setting, or its own rights with none granted) and no caller resolves.
+///   The caller must FAIL CLOSED: quietly inheriting system privileges is the
+///   one outcome nobody notices.
 pub async fn resolve_agent_context<S>(
     storage: &Arc<S>,
     tenant_id: &str,
@@ -165,6 +165,18 @@ where
         return Ok(None);
     };
 
+    // Only an agent runs as one: a node of another type at an agent path
+    // (a folder, a page, a user) has no business deciding whose rights a tool
+    // call gets, whatever `execution_context` or `roles` it carries.
+    if !crate::services::rls_filter::is_agent(&agent) {
+        return Err(format!(
+            "'{}' is a {} node, not an agent (one of {}); it does not run as one",
+            agent_path,
+            agent.node_type,
+            crate::services::rls_filter::AGENT_TYPES.join(", ")
+        ));
+    }
+
     // AN ANONYMOUS VISITOR IS NEVER THE PRINCIPAL OF A TOOL CALL.
     //
     // For a person, `execution_context: "user"` means "the tools act with the
@@ -184,39 +196,35 @@ where
         .map(Some);
     }
 
+    // Whoever caused this execution, or a refusal: what an agent that is not
+    // the system and has no rights of its own runs as. Never the system.
+    let caller_or_refuse = |why: &'static str| async move {
+        match resolve_caller_context(
+            storage,
+            tenant_id,
+            repo_id,
+            branch,
+            agent_path,
+            marker,
+            triggering_user_id,
+        )
+        .await?
+        {
+            Some(ctx) => Ok(Some(ctx)),
+            None => Err(format!(
+                "agent '{}' {}, and no caller can be resolved for this call; \
+                 its tools do not run",
+                agent_path, why
+            )),
+        }
+    };
+
     match execution_of(&agent) {
         AgentExecution::System => Ok(None),
-        AgentExecution::CallerRights => {
-            resolve_caller_context(
-                storage,
-                tenant_id,
-                repo_id,
-                branch,
-                agent_path,
-                marker,
-                triggering_user_id,
-            )
-            .await
-        }
+        AgentExecution::CallerRights => caller_or_refuse("runs with its caller's rights").await,
         AgentExecution::Unspecified => {
-            match resolve_caller_context(
-                storage,
-                tenant_id,
-                repo_id,
-                branch,
-                agent_path,
-                marker,
-                triggering_user_id,
-            )
-            .await?
-            {
-                Some(ctx) => Ok(Some(ctx)),
-                None => Err(format!(
-                    "agent '{}' sets no known execution_context (\"user\", \"agent\" or \"system\") \
-                     and no caller can be resolved for this call; its tools do not run",
-                    agent_path
-                )),
-            }
+            caller_or_refuse("sets no known execution_context (\"user\", \"agent\" or \"system\")")
+                .await
         }
         AgentExecution::OwnRights => {
             let roles = granted_ids(&agent, "roles");
@@ -225,9 +233,9 @@ where
                 tracing::warn!(
                     agent_path = %agent_path,
                     "Agent is set to run under its own permissions but has no roles or groups; \
-                     falling back to the caller's context"
+                     running with the caller's rights instead"
                 );
-                return Ok(None);
+                return caller_or_refuse("runs with its own rights but is granted none").await;
             }
 
             let resolved = PermissionService::new(storage.clone())

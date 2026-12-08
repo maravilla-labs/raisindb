@@ -97,15 +97,17 @@ pub async fn check_create_permission(
                     node.node_type, node.path
                 )));
             }
+            let supertypes = membership(tx, workspace, &node.node_type, &auth).await;
             let keys = rls_filter::set_property_keys(&node.properties);
             let refused = if auth.uses_graph_rls() {
                 let revision = raisin_hlc::HLC::now();
                 let resolver = tx
                     .storage
                     .graph_resolver(BranchScope::new(tid, rid, br), &revision);
-                rls_filter::forbidden_create_fields_async(
+                rls_filter::forbidden_create_fields_for_async(
                     &node.path,
                     &node.node_type,
+                    &supertypes,
                     &keys,
                     &auth,
                     &scope,
@@ -113,9 +115,10 @@ pub async fn check_create_permission(
                 )
                 .await
             } else {
-                rls_filter::forbidden_create_fields(
+                rls_filter::forbidden_create_fields_for(
                     &node.path,
                     &node.node_type,
+                    &supertypes,
                     &keys,
                     &auth,
                     &scope,
@@ -225,11 +228,13 @@ pub async fn check_put_permission(
                         node.node_type, node.path
                     )));
                 }
+                let supertypes = membership(tx, workspace, &node.node_type, &auth).await;
                 let keys = rls_filter::set_property_keys(&node.properties);
                 let refused = if use_graph {
-                    rls_filter::forbidden_create_fields_async(
+                    rls_filter::forbidden_create_fields_for_async(
                         &node.path,
                         &node.node_type,
+                        &supertypes,
                         &keys,
                         &auth,
                         &scope,
@@ -237,9 +242,10 @@ pub async fn check_put_permission(
                     )
                     .await
                 } else {
-                    rls_filter::forbidden_create_fields(
+                    rls_filter::forbidden_create_fields_for(
                         &node.path,
                         &node.node_type,
+                        &supertypes,
                         &keys,
                         &auth,
                         &scope,
@@ -269,12 +275,17 @@ pub async fn check_put_permission(
                 // A node may not be turned into a user, group or role (or back)
                 // by anyone but the system or a system administrator: the type
                 // change sets or drops every principal key at once.
+                let new_supertypes = if existing.node_type == node.node_type {
+                    Vec::new()
+                } else {
+                    membership(tx, workspace, &node.node_type, &auth).await
+                };
                 if rls_filter::principal_type_change_refused(
                     &auth,
                     &scope,
                     &existing.path,
-                    &existing.node_type,
-                    &node.node_type,
+                    (&existing.node_type, &existing.effective_supertypes()),
+                    (&node.node_type, &new_supertypes),
                 ) {
                     return Err(raisin_error::Error::PermissionDenied(format!(
                         "Cannot change the type of '{}' from {} to {}",
@@ -360,4 +371,31 @@ fn refuse_fields(op: &str, path: &str, refused: &[String]) -> Result<()> {
         refused.join(", "),
         path
     )))
+}
+
+/// The membership set (`extends` ancestors and mixins) of `node_type`, the
+/// way the write will stamp it: a subtype of a principal type is guarded like
+/// one. Empty for the system (nothing is guarded for it) and for a type that
+/// does not resolve.
+async fn membership(
+    tx: &RocksDBTransaction,
+    workspace: &str,
+    node_type: &str,
+    auth: &raisin_models::auth::AuthContext,
+) -> Vec<String> {
+    if auth.is_system {
+        return Vec::new();
+    }
+    let mut probe = Node {
+        node_type: node_type.to_string(),
+        ..Default::default()
+    };
+    match tx
+        .create_validator()
+        .stamp_effective_types(workspace, &mut probe)
+        .await
+    {
+        Ok(()) => probe.effective_supertypes(),
+        Err(_) => Vec::new(),
+    }
 }

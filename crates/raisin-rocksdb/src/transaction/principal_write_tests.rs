@@ -438,3 +438,79 @@ async fn a_tree_move_without_an_auth_context_does_not_move_a_principal() {
     );
     assert!(read(&st, "/roles/admin").await.is_some());
 }
+
+#[tokio::test]
+async fn a_subtype_of_an_ai_agent_is_guarded_like_one() {
+    let (_dir, st) = storage().await;
+    // raisin:AIAgent and a type that extends it, in `functions`.
+    for nt in [
+        serde_json::json!({"name": "raisin:AIAgent", "strict": false, "allowed_children": ["*"]}),
+        serde_json::json!({"name": "acme:HelpdeskAgent", "extends": "raisin:AIAgent",
+                           "strict": false, "allowed_children": ["*"]}),
+    ] {
+        let nt: NodeType = serde_json::from_value(nt).unwrap();
+        st.node_types()
+            .upsert(
+                BranchScope::new(T, R, B),
+                nt,
+                CommitMetadata::system("seed"),
+            )
+            .await
+            .unwrap();
+    }
+    let mut w = Workspace::new("functions".to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(st.clone())
+        .put(T, R, w)
+        .await
+        .unwrap();
+
+    let editor = alice_with(
+        false,
+        vec![Permission::new(
+            "**",
+            vec![Operation::Create, Operation::Read, Operation::Update],
+        )],
+    );
+    let write = |auth: AuthContext, n: Node, create: bool| {
+        let st = st.clone();
+        async move {
+            let tx = begin(&st, auth).await?;
+            if create {
+                tx.add_node("functions", &n).await?;
+            } else {
+                tx.put_node("functions", &n).await?;
+            }
+            tx.commit().await
+        }
+    };
+    let helper = node(
+        "helpdesk",
+        "/helpdesk",
+        "acme:HelpdeskAgent",
+        &[("system_prompt", s("Be kind"))],
+    );
+
+    // Created with roles by an editor: refused (the subtype is an agent).
+    let mut with_roles = helper.clone();
+    with_roles
+        .properties
+        .insert("roles".into(), list(&["admin"]));
+    assert!(denied(
+        write(editor.clone(), with_roles.clone(), true).await
+    ));
+
+    // Created by the system; the editor may change its prompt, not its rights.
+    write(AuthContext::system(), helper.clone(), true)
+        .await
+        .unwrap();
+    let mut prompt = helper.clone();
+    prompt
+        .properties
+        .insert("system_prompt".into(), s("Be brief"));
+    write(editor.clone(), prompt, false).await.unwrap();
+    let mut ctx = helper.clone();
+    ctx.properties
+        .insert("execution_context".into(), s("system"));
+    assert!(denied(write(editor.clone(), ctx, false).await));
+}
