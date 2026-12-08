@@ -415,3 +415,26 @@ fn tx_rename(
     t.rename(id.to_string(), name.to_string());
     t
 }
+
+#[tokio::test]
+async fn a_tree_move_without_an_auth_context_does_not_move_a_principal() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let role = read(&st, "/roles/admin").await.unwrap();
+    let tx = st.begin_context().await.unwrap();
+    tx.set_tenant_repo(T, R).unwrap();
+    tx.set_branch(B).unwrap();
+    tx.set_actor("nobody").unwrap();
+    tx.set_validate_schema(false).unwrap();
+    let r = tx.move_node_tree(WS, &role.id, "/roles/mine").await;
+    // The read is already denied without an auth context; the principal
+    // check behind it refuses too (fail closed either way).
+    assert!(
+        matches!(
+            r,
+            Err(raisin_error::Error::PermissionDenied(_) | raisin_error::Error::NotFound(_))
+        ),
+        "{r:?}"
+    );
+    assert!(read(&st, "/roles/admin").await.is_some());
+}

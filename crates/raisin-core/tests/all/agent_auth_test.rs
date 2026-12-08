@@ -165,6 +165,29 @@ async fn an_agent_that_did_not_ask_keeps_the_callers_context() {
 }
 
 #[tokio::test]
+async fn an_agent_without_a_known_execution_context_never_runs_as_the_system() {
+    let storage = Arc::new(InMemoryStorage::default());
+    seed_role(&storage).await;
+    // Missing, and mistyped: no caller to resolve here (a timer, an API flow),
+    // so the tools are refused instead of keeping the system context.
+    let mut bare = HashMap::new();
+    bare.insert("title".to_string(), s("Bot"));
+    put(
+        &storage,
+        FUNCTIONS,
+        node("/agents/bare", "raisin:AIAgent", bare),
+    )
+    .await;
+    seed_agent(&storage, "/agents/typo", "System ", &["ticket_reader"]).await;
+    for path in ["/agents/bare", "/agents/typo"] {
+        let err = resolve(&storage, path)
+            .await
+            .expect_err("an unspecified agent fails closed");
+        assert!(err.contains("execution_context"), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn asking_for_own_rights_with_no_grants_falls_back_rather_than_locking_out() {
     let storage = Arc::new(InMemoryStorage::default());
     seed_agent(&storage, "/agents/bot", "agent", &[]).await;
@@ -204,18 +227,25 @@ fn execution_context_reads_exactly_one_word_as_own_rights() {
     );
     assert_eq!(execution_of(&caller), AgentExecution::CallerRights);
 
-    for other in ["system", "", "AGENT", "USER"] {
+    // Only the exact word is the system.
+    let system = node(
+        "/agents/a",
+        "raisin:AIAgent",
+        HashMap::from([("execution_context".to_string(), s("system"))]),
+    );
+    assert_eq!(execution_of(&system), AgentExecution::System);
+
+    // Anything else, or nothing, fails closed (never the system).
+    for other in ["", "AGENT", "USER", "System", "admin"] {
         let n = node(
             "/agents/a",
             "raisin:AIAgent",
             HashMap::from([("execution_context".to_string(), s(other))]),
         );
-        assert_eq!(execution_of(&n), AgentExecution::System, "{other}");
+        assert_eq!(execution_of(&n), AgentExecution::Unspecified, "{other}");
     }
-
-    // Absent is the legacy default, and legacy means system.
     let bare = node("/agents/a", "raisin:AIAgent", HashMap::new());
-    assert_eq!(execution_of(&bare), AgentExecution::System);
+    assert_eq!(execution_of(&bare), AgentExecution::Unspecified);
 }
 
 // ---------------------------------------------------------------------------

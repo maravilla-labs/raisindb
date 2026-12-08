@@ -33,6 +33,7 @@ pub async fn create_mixin(
     Path((repo, branch)): Path<(String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<NodeTypeWriteRequest>,
 ) -> Result<(StatusCode, Json<NodeType>), ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -47,7 +48,11 @@ pub async fn create_mixin(
         return Err(ApiError::validation_failed("Invalid mixin definition"));
     }
 
-    let commit = resolve_commit(payload.commit, format!("Create mixin {}", node_type.name));
+    let commit = resolve_commit(
+        payload.commit,
+        format!("Create mixin {}", node_type.name),
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let revision = state
         .storage()
@@ -130,6 +135,7 @@ pub async fn update_mixin(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<NodeTypeWriteRequest>,
 ) -> Result<Json<NodeType>, ApiError> {
     let scope = BranchScope::new(tenant_info.tenant_id.as_str(), &repo, &branch);
@@ -154,7 +160,11 @@ pub async fn update_mixin(
         .validate()
         .map_err(|_| ApiError::validation_failed("Invalid mixin definition"))?;
 
-    let commit = resolve_commit(payload.commit, format!("Update mixin {}", node_type.name));
+    let commit = resolve_commit(
+        payload.commit,
+        format!("Update mixin {}", node_type.name),
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -179,6 +189,7 @@ pub async fn delete_mixin(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let scope = BranchScope::new(tenant_info.tenant_id.as_str(), &repo, &branch);
@@ -195,7 +206,8 @@ pub async fn delete_mixin(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Delete mixin {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -213,6 +225,7 @@ pub async fn publish_mixin(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let scope = BranchScope::new(tenant_info.tenant_id.as_str(), &repo, &branch);
@@ -220,7 +233,8 @@ pub async fn publish_mixin(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Publish mixin {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -238,6 +252,7 @@ pub async fn unpublish_mixin(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let scope = BranchScope::new(tenant_info.tenant_id.as_str(), &repo, &branch);
@@ -245,7 +260,8 @@ pub async fn unpublish_mixin(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Unpublish mixin {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()

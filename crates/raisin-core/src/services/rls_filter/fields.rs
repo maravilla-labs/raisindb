@@ -233,10 +233,14 @@ pub const PRINCIPAL_KEYS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The configured agent (`raisin:AIAgent`, from the ai-tools package, in
+/// `functions`): the node `agent_auth::resolve_agent_context` reads.
+const AI_AGENT_KEYS: &[&str] = &["roles", "groups", "anonymous", "execution_context"];
+
 /// Principal types whose keys are protected in EVERY workspace: an agent is
 /// resolved from whatever workspace it is configured in, not only from
 /// `raisin:access_control`.
-const PRINCIPAL_ANYWHERE: &[&str] = &["raisin:Agent"];
+const PRINCIPAL_ANYWHERE: &[&str] = &["raisin:Agent", "raisin:AIAgent"];
 
 /// The principal keys of `node_type` in the workspace of `scope` (empty
 /// for any other type, and outside `raisin:access_control` for every type but
@@ -244,6 +248,9 @@ const PRINCIPAL_ANYWHERE: &[&str] = &["raisin:Agent"];
 pub fn principal_keys(scope: &PermissionScope, node_type: &str) -> &'static [&'static str] {
     if scope.workspace != ACL_WORKSPACE && !PRINCIPAL_ANYWHERE.contains(&node_type) {
         return &[];
+    }
+    if node_type == "raisin:AIAgent" {
+        return AI_AGENT_KEYS;
     }
     PRINCIPAL_KEYS
         .iter()

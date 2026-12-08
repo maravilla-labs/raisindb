@@ -31,19 +31,18 @@ pub struct ElementTypeWriteRequest {
     pub commit: Option<ElementTypeCommitPayload>,
 }
 
-fn resolve_commit(payload: Option<ElementTypeCommitPayload>, fallback: String) -> CommitMetadata {
-    match payload {
-        Some(p) => CommitMetadata {
-            message: p.message,
-            actor: p.actor.unwrap_or_else(|| "system".to_string()),
-            is_system: p.is_system.unwrap_or(false),
-        },
-        None => CommitMetadata {
-            message: fallback,
-            actor: "system".to_string(),
-            is_system: true,
-        },
-    }
+/// The commit of a write by `auth`: recorded under the caller (see
+/// `crate::commit_actor::schema_commit`).
+fn resolve_commit(
+    payload: Option<ElementTypeCommitPayload>,
+    fallback: String,
+    auth: Option<&raisin_models::auth::AuthContext>,
+) -> Result<CommitMetadata, ApiError> {
+    crate::commit_actor::schema_commit(
+        auth,
+        payload.map(|p| (p.message, p.actor, p.is_system)),
+        fallback,
+    )
 }
 
 /// Create a new ElementType
@@ -51,6 +50,7 @@ pub async fn create_element_type(
     Path((repo, branch)): Path<(String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<ElementTypeWriteRequest>,
 ) -> Result<(StatusCode, Json<ElementType>), ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -59,7 +59,8 @@ pub async fn create_element_type(
     let commit = resolve_commit(
         payload.commit,
         format!("Create element type {}", element_type.name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -142,6 +143,7 @@ pub async fn update_element_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<ElementTypeWriteRequest>,
 ) -> Result<Json<ElementType>, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -156,7 +158,8 @@ pub async fn update_element_type(
     let commit = resolve_commit(
         payload.commit,
         format!("Update element type {}", element_type.name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -183,13 +186,15 @@ pub async fn delete_element_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<ElementTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Delete element type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let deleted = state
         .storage()
@@ -209,13 +214,15 @@ pub async fn publish_element_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<ElementTypeCommitPayload>>,
 ) -> Result<Json<ElementType>, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Publish element type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -265,13 +272,15 @@ pub async fn unpublish_element_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<ElementTypeCommitPayload>>,
 ) -> Result<Json<ElementType>, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Unpublish element type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()

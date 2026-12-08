@@ -345,4 +345,13 @@ fn an_agent_s_rights_are_admin_only_in_any_workspace() {
     )
     .is_empty());
     assert!(forbidden_update_fields(&agent, &k, &alice(vec![], true), &content).is_empty());
+
+    // The configured agent of the ai-tools package, in `functions`.
+    let functions = PermissionScope::new("functions", "main");
+    agent.node_type = "raisin:AIAgent".to_string();
+    agent.workspace = Some("functions".to_string());
+    assert_eq!(forbidden_update_fields(&agent, &k, &editor, &functions), k);
+    assert!(
+        forbidden_update_fields(&agent, &keys(&["system_prompt"]), &editor, &functions).is_empty()
+    );
 }

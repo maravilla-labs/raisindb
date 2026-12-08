@@ -31,7 +31,7 @@ use crate::services::permission_service::PermissionService;
 /// What an agent's `execution_context` asked for, once it has been read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentExecution {
-    /// Run with full system privileges (`"system"`, or an unrecognised value).
+    /// Run with full system privileges: only the exact word `"system"`.
     System,
     /// Run under the agent's OWN roles and groups (`"agent"`).
     OwnRights,
@@ -39,6 +39,11 @@ pub enum AgentExecution {
     /// Only resolvable where the caller can name that identity — see
     /// [`resolve_agent_context`]'s `triggering_user_id` parameter.
     CallerRights,
+    /// No `execution_context`, or a word the engine does not know. Fails
+    /// CLOSED: the tools run under the caller's rights when the caller can be
+    /// named and resolved, and are refused otherwise. Never the system: a
+    /// missing or mistyped setting must not be the widest one.
+    Unspecified,
 }
 
 /// Read `execution_context` off an agent node.
@@ -46,7 +51,8 @@ pub fn execution_of(agent: &Node) -> AgentExecution {
     match agent.properties.get("execution_context") {
         Some(PropertyValue::String(value)) if value == "agent" => AgentExecution::OwnRights,
         Some(PropertyValue::String(value)) if value == "user" => AgentExecution::CallerRights,
-        _ => AgentExecution::System,
+        Some(PropertyValue::String(value)) if value == "system" => AgentExecution::System,
+        _ => AgentExecution::Unspecified,
     }
 }
 
@@ -191,6 +197,26 @@ where
                 triggering_user_id,
             )
             .await
+        }
+        AgentExecution::Unspecified => {
+            match resolve_caller_context(
+                storage,
+                tenant_id,
+                repo_id,
+                branch,
+                agent_path,
+                marker,
+                triggering_user_id,
+            )
+            .await?
+            {
+                Some(ctx) => Ok(Some(ctx)),
+                None => Err(format!(
+                    "agent '{}' sets no known execution_context (\"user\", \"agent\" or \"system\") \
+                     and no caller can be resolved for this call; its tools do not run",
+                    agent_path
+                )),
+            }
         }
         AgentExecution::OwnRights => {
             let roles = granted_ids(&agent, "roles");

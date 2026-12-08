@@ -72,17 +72,22 @@ pub async fn move_node_tree(
             .map_err(|e| raisin_error::Error::storage(format!("Lock error: {}", e)))?;
         meta.auth_context.clone()
     };
-    if let Some(auth) = auth {
+    if let Some(auth) = &auth {
         raisin_models::auth::refuse_issuer_subtree(
-            &auth,
+            auth,
             std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
         )
         .map_err(raisin_error::Error::PermissionDenied)?;
-        // A subtree that holds a user, group or role moves only for the system
-        // or a system administrator (rls_filter::principal_move_refused).
+    }
+    // A subtree that holds a user, group or role moves only for the system or
+    // a system administrator (rls_filter::principal_move_refused). Without an
+    // auth context nobody vouches for the caller: refused too (fail closed),
+    // except for a content import, which moves what it installs as stored.
+    if auth.is_some() || !tx.is_content_import() {
+        let judged = auth.unwrap_or_else(|| raisin_models::auth::AuthContext::for_user("").into());
         let scope = raisin_models::permissions::PermissionScope::new(workspace, branch.as_str());
         if let Some(p) = raisin_core::services::rls_filter::principal_move_refused(
-            &auth,
+            &judged,
             &scope,
             std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
         ) {

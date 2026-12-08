@@ -49,22 +49,18 @@ pub struct NodeTypeWriteRequest {
     pub commit: Option<NodeTypeCommitPayload>,
 }
 
+/// The commit of a write by `auth`: recorded under the caller (see
+/// `crate::commit_actor::schema_commit`).
 pub(crate) fn resolve_commit(
     payload: Option<NodeTypeCommitPayload>,
     fallback: String,
-) -> CommitMetadata {
-    match payload {
-        Some(p) => CommitMetadata {
-            message: p.message,
-            actor: p.actor.unwrap_or_else(|| "system".to_string()),
-            is_system: p.is_system.unwrap_or(false),
-        },
-        None => CommitMetadata {
-            message: fallback,
-            actor: "system".to_string(),
-            is_system: true,
-        },
-    }
+    auth: Option<&raisin_models::auth::AuthContext>,
+) -> Result<CommitMetadata, ApiError> {
+    crate::commit_actor::schema_commit(
+        auth,
+        payload.map(|p| (p.message, p.actor, p.is_system)),
+        fallback,
+    )
 }
 
 /// Create a new NodeType
@@ -75,6 +71,7 @@ pub async fn create_node_type(
     Path((repo, branch)): Path<(String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<NodeTypeWriteRequest>,
 ) -> Result<(StatusCode, Json<NodeType>), ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -126,7 +123,8 @@ pub async fn create_node_type(
     let commit = resolve_commit(
         payload.commit,
         format!("Create node type {}", node_type.name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let scope = BranchScope::new(tenant_id, repo_id, branch_name);
 
@@ -342,6 +340,7 @@ pub async fn update_node_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     Json(payload): Json<NodeTypeWriteRequest>,
 ) -> Result<Json<NodeType>, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -403,7 +402,8 @@ pub async fn update_node_type(
     let commit = resolve_commit(
         payload.commit,
         format!("Update node type {}", node_type.name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     state
         .storage()
@@ -428,6 +428,7 @@ pub async fn delete_node_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -437,7 +438,8 @@ pub async fn delete_node_type(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Delete node type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let scope = BranchScope::new(tenant_id, repo_id, branch_name);
 
@@ -461,6 +463,7 @@ pub async fn publish_node_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -470,7 +473,8 @@ pub async fn publish_node_type(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Publish node type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let scope = BranchScope::new(tenant_id, repo_id, branch_name);
 
@@ -490,6 +494,7 @@ pub async fn unpublish_node_type(
     Path((repo, branch, name)): Path<(String, String, String)>,
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
+    auth: Option<Extension<raisin_models::auth::AuthContext>>,
     maybe_commit: Option<Json<NodeTypeCommitPayload>>,
 ) -> Result<StatusCode, ApiError> {
     let tenant_id = tenant_info.tenant_id.as_str();
@@ -499,7 +504,8 @@ pub async fn unpublish_node_type(
     let commit = resolve_commit(
         maybe_commit.map(|wrapper| wrapper.0),
         format!("Unpublish node type {}", name),
-    );
+        auth.as_ref().map(|Extension(a)| a),
+    )?;
 
     let scope = BranchScope::new(tenant_id, repo_id, branch_name);
 
