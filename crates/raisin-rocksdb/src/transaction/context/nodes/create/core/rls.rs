@@ -281,6 +281,17 @@ pub async fn check_put_permission(
                         existing.path, existing.node_type, node.node_type
                     )));
                 }
+                // Nor may a user, group or role be moved or renamed (a put with
+                // another path is how a transaction moves a node).
+                if existing.path != node.path {
+                    if let Some(p) =
+                        rls_filter::principal_move_refused(&auth, &scope, std::iter::once(existing))
+                    {
+                        return Err(raisin_error::Error::PermissionDenied(format!(
+                            "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
+                        )));
+                    }
+                }
                 // The grants' `fields` / `except_fields` govern what an update may CHANGE,
                 // not only what a read shows (rls_filter::fields).
                 let keys =

@@ -134,7 +134,7 @@ initial_structure:
               - path: "users/**/profile"
                 operations: ["read", "update"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
 
               # Friends - read profile
               - path: "users/**/profile"
@@ -160,7 +160,7 @@ initial_structure:
               - path: "users/**/inbox/**"
                 operations: ["read", "update", "delete"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
 
               # Own inbox - create conversation containers (chat clients
               # create the raisin:Conversation node + chats folder in the
@@ -169,25 +169,25 @@ initial_structure:
                 operations: ["create"]
                 node_types: ["raisin:Folder", "raisin:AclFolder", "raisin:Conversation"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
 
               # Own outbox - full CRUD
               - path: "users/**/outbox/**"
                 operations: ["create", "read", "update", "delete"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
 
               # Own sent - read only
               - path: "users/**/sent/**"
                 operations: ["read"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
 
               # Own notifications - read, update, delete
               - path: "users/**/notifications/**"
                 operations: ["read", "update", "delete"]
                 workspace: "raisin:access_control"
-                condition: "node.path.startsWith(auth.home)"
+                condition: "node.path.startsWith(auth.home + '/')"
     # Groups folder
     - node_type: raisin:AclFolder
       name: groups

@@ -75,6 +75,7 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .await?;
 
         self.refuse_issuer_subtree(std::iter::once(&node).chain(descendants.iter()))?;
+        self.refuse_principal_move(std::iter::once(&node).chain(descendants.iter()))?;
 
         for descendant in descendants {
             if descendant.published_at.is_some() {
@@ -119,6 +120,7 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .await?;
 
         self.refuse_issuer_subtree(std::iter::once(&node).chain(descendants.iter()))?;
+        self.refuse_principal_move(std::iter::once(&node).chain(descendants.iter()))?;
 
         for descendant in descendants {
             if descendant.published_at.is_some() {
@@ -196,6 +198,7 @@ impl<S: Storage + raisin_storage::transactional::TransactionalStorage> NodeServi
             .await?;
 
         self.refuse_issuer_subtree(before.iter().chain(descendants.iter()))?;
+        self.refuse_principal_move(before.iter().chain(descendants.iter()))?;
 
         for descendant in descendants {
             if descendant.published_at.is_some() {

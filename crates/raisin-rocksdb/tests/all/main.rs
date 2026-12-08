@@ -76,6 +76,7 @@ mod named_embedding_specs_test;
 mod nested_reference_paths_test;
 mod node_delete_index_backfill_test;
 mod node_delete_index_test;
+mod node_dev_rls_test;
 mod node_dev_test;
 mod node_history_test;
 mod node_path_auto_backfill_test;

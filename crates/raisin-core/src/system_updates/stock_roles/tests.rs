@@ -134,8 +134,9 @@ fn path_of(p: &PropertyValue) -> String {
 }
 
 /// The definition's grants as shipped before the self-update grant on one's
-/// own `raisin:User` node was split off with a field list: one grant, read and
-/// update, every field.
+/// own `raisin:User` node was split off with a field list (one grant, read and
+/// update, every field) and before the home conditions were segment-aware
+/// (`startsWith(auth.home)`, no `+ '/'`).
 fn before_self_update_split(perms: Vec<PropertyValue>) -> Vec<PropertyValue> {
     let is_self = |o: &HashMap<String, PropertyValue>| {
         path_of(&PropertyValue::Object(o.clone())) == "users/**"
@@ -153,6 +154,12 @@ fn before_self_update_split(perms: Vec<PropertyValue>) -> Vec<PropertyValue> {
                         PropertyValue::String("update".to_string()),
                     ]),
                 );
+                Some(PropertyValue::Object(o))
+            }
+            PropertyValue::Object(mut o) => {
+                if let Some(PropertyValue::String(c)) = o.get_mut("condition") {
+                    *c = c.replace("auth.home + '/'", "auth.home");
+                }
                 Some(PropertyValue::Object(o))
             }
             other => Some(other),

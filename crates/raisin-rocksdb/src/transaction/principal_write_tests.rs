@@ -81,6 +81,10 @@ async fn storage() -> (tempfile::TempDir, Arc<RocksDBStorage>) {
 
 /// Alice with the wide grants of the old stock role.
 fn alice(is_system_admin: bool) -> AuthContext {
+    alice_with(is_system_admin, vec![])
+}
+
+fn alice_with(is_system_admin: bool, extra: Vec<Permission>) -> AuthContext {
     AuthContext::for_user("alice-identity")
         .with_permissions(ResolvedPermissions {
             user_id: "alice".to_string(),
@@ -104,7 +108,10 @@ fn alice(is_system_admin: bool) -> AuthContext {
                 )
                 .with_condition("node.path.startsWith(auth.home)"),
                 Permission::new("roles/**", vec![Operation::Read]),
-            ],
+            ]
+            .into_iter()
+            .chain(extra)
+            .collect(),
             is_system_admin,
             home: Some(HOME.to_string()),
             resolved_at: None,
@@ -344,4 +351,67 @@ async fn a_transaction_copy_tree_is_judged_like_a_direct_copy() {
     );
     t.commit("copy", "system").await.unwrap();
     assert!(read(&st, "/roles/admin2").await.is_some());
+}
+
+/// Alice with update (and create) on every role: still no move or rename of one.
+fn role_manager() -> AuthContext {
+    alice_with(
+        false,
+        vec![
+            Permission::new(
+                "roles/**",
+                vec![Operation::Create, Operation::Read, Operation::Update],
+            ),
+            Permission::new("roles", vec![Operation::Create, Operation::Read]),
+            Permission::new("users", vec![Operation::Create, Operation::Read]),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn a_role_is_not_moved_or_renamed_by_a_non_administrator() {
+    let (_dir, st) = storage().await;
+    seed(&st).await;
+    let role = read(&st, "/roles/admin").await.unwrap();
+
+    // A transaction tree move.
+    let tx = begin(&st, role_manager()).await.unwrap();
+    assert!(denied(tx.move_node_tree(WS, &role.id, "/roles/mine").await));
+
+    // A put with another path (how a transaction rename lands).
+    let mut moved = role.clone();
+    moved.path = "/roles/mine".into();
+    moved.name = "mine".into();
+    assert!(denied(put(&st, role_manager(), &moved).await));
+
+    // The core transaction's rename op.
+    let mut t = tx_rename(&st, Some(role_manager()), &role.id, "mine");
+    assert!(denied(t.commit("rename", "alice").await));
+    t = tx_rename(&st, Some(AuthContext::system()), &role.id, "renamed");
+    t.commit("rename", "system").await.unwrap();
+    assert!(read(&st, "/roles/renamed").await.is_some());
+
+    // NodeService (editor / HTTP / WS rename and move).
+    let svc = raisin_core::NodeService::new_with_context(
+        st.clone(),
+        T.into(),
+        R.into(),
+        B.into(),
+        WS.into(),
+    )
+    .with_auth(role_manager());
+    assert!(denied(svc.rename_node("/roles/renamed", "x").await));
+    assert!(denied(svc.move_to("/roles/renamed", "/users").await));
+    assert!(read(&st, "/roles/renamed").await.is_some());
+}
+
+fn tx_rename(
+    st: &Arc<RocksDBStorage>,
+    auth: Option<AuthContext>,
+    id: &str,
+    name: &str,
+) -> raisin_core::Transaction<RocksDBStorage> {
+    let mut t = tx(st, auth);
+    t.rename(id.to_string(), name.to_string());
+    t
 }

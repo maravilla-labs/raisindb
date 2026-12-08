@@ -251,3 +251,64 @@ fn a_node_cannot_be_turned_into_a_principal() {
         "raisin:Role"
     ));
 }
+
+#[test]
+fn a_home_condition_does_not_reach_a_home_it_is_a_prefix_of() {
+    // `/users/internal/u_alice` is a string prefix of `/users/internal/u_alicex`.
+    let auth = alice(stock_authenticated_user(), false);
+    let mut other = own_user_node();
+    other.id = "m".to_string();
+    other.node_type = "raisin:Message".to_string();
+    other.path = format!("{HOME}x/inbox/m");
+    for op in [
+        raisin_models::permissions::Operation::Read,
+        raisin_models::permissions::Operation::Update,
+        raisin_models::permissions::Operation::Delete,
+    ] {
+        assert!(
+            !can_perform(&other, op, &auth, &scope()),
+            "{op:?} on another user's inbox"
+        );
+    }
+    let mut own = other.clone();
+    own.path = format!("{HOME}/inbox/m");
+    assert!(can_perform(
+        &own,
+        raisin_models::permissions::Operation::Read,
+        &auth,
+        &scope()
+    ));
+    assert!(!can_create_at_path(
+        &format!("{HOME}x/outbox/m"),
+        "raisin:Message",
+        &auth,
+        &scope()
+    ));
+    assert!(can_create_at_path(
+        &format!("{HOME}/outbox/m"),
+        "raisin:Message",
+        &auth,
+        &scope()
+    ));
+}
+
+#[test]
+fn a_principal_is_moved_only_by_an_administrator() {
+    let node = own_user_node();
+    let auth = alice(stock_authenticated_user(), false);
+    assert_eq!(
+        principal_move_refused(&auth, &scope(), [&node]),
+        Some(HOME.to_string())
+    );
+    assert_eq!(
+        principal_move_refused(&alice(vec![], true), &scope(), [&node]),
+        None
+    );
+    assert_eq!(
+        principal_move_refused(&AuthContext::system(), &scope(), [&node]),
+        None
+    );
+    let mut folder = node.clone();
+    folder.node_type = "raisin:Folder".to_string();
+    assert_eq!(principal_move_refused(&auth, &scope(), [&folder]), None);
+}

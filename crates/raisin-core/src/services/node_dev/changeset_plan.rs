@@ -213,6 +213,29 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
             .await?)
     }
 
+    /// The whole subtree under `path` a copy writes, or a refusal when it is
+    /// deeper than [`MAX_DESCENDANTS`] levels: the copy itself has no depth
+    /// limit, so a walk that stopped short would leave nodes unchecked.
+    pub(super) async fn copy_subtree(
+        &self,
+        scope: &DevScope,
+        ws: &str,
+        path: &str,
+    ) -> DevResult<Vec<Node>> {
+        let all = self
+            .storage
+            .nodes()
+            .deep_children_flat(scope.storage(ws), path, MAX_DESCENDANTS + 1, None)
+            .await?;
+        let depth = |p: &str| p[path.len()..].matches('/').count() as u32;
+        if all.iter().any(|n| depth(&n.path) > MAX_DESCENDANTS) {
+            return Err(NodeDevError::invalid(format!(
+                "the subtree under {path} is deeper than {MAX_DESCENDANTS} levels; copy it in parts"
+            )));
+        }
+        Ok(all)
+    }
+
     pub(super) fn check_revision(
         &self,
         index: usize,
@@ -452,14 +475,49 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
                 let dest = join(&parent_path, &name);
                 roots.check(&ws, &dest, OpKind::Copy)?;
                 let perm = scope.permission(&ws);
-                allow(
-                    rls_filter::can_perform(&r.node, Operation::Read, auth, &perm),
-                    "read the copy source",
-                )?;
-                allow(
-                    rls_filter::can_create_at_path(&dest, &r.node.node_type, auth, &perm),
-                    &format!("create at {ws}:{dest}"),
-                )?;
+                // The copy is the storage layer's (`copy_node_tree`) and writes
+                // every node of the subtree with every key: each one is judged
+                // here as `Transaction::check_copy_tree` judges a transaction
+                // copy (readable, creatable at its new path, its keys covered),
+                // and a subtree deeper than the walk is refused, so what is
+                // checked is what is written.
+                let descendants = self.copy_subtree(scope, &ws, &r.node.path).await?;
+                for n in std::iter::once(&r.node).chain(descendants.iter()) {
+                    allow(
+                        rls_filter::can_perform(n, Operation::Read, auth, &perm),
+                        &format!("read {ws}:{}", n.path),
+                    )?;
+                    let to = format!(
+                        "{dest}{}",
+                        n.path.strip_prefix(&r.node.path).unwrap_or_default()
+                    );
+                    allow(
+                        rls_filter::can_create_at_path(&to, &n.node_type, auth, &perm),
+                        &format!("create at {ws}:{to}"),
+                    )?;
+                    let refused = rls_filter::forbidden_create_fields(
+                        &to,
+                        &n.node_type,
+                        &rls_filter::set_property_keys(&n.properties),
+                        auth,
+                        &perm,
+                    );
+                    if !refused.is_empty() {
+                        return Err(NodeDevError::forbidden(format!(
+                            "permission denied: set {} of {ws}:{to}",
+                            refused.join(", ")
+                        )));
+                    }
+                }
+                if let Some(path) = rls_filter::principal_copy_refused(
+                    auth,
+                    &perm,
+                    std::iter::once(&r.node).chain(descendants.iter()),
+                ) {
+                    return Err(NodeDevError::forbidden(format!(
+                        "permission denied: copy the principal node {ws}:{path}"
+                    )));
+                }
                 if self.occupied(scope, ov, &ws, &dest).await? {
                     return Ok(Err(conflict(
                         index,
@@ -474,19 +532,6 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
                     ..loc(&ws, &r.node)
                 });
                 p.after_path = Some(dest);
-                let descendants = self.descendants(scope, &ws, &r.node.path).await?;
-                // The copy is the storage layer's and writes every key of every
-                // node: a user, group or role is copied only by the system or
-                // a system administrator (rls_filter::PRINCIPAL_KEYS).
-                if let Some(path) = rls_filter::principal_copy_refused(
-                    auth,
-                    &perm,
-                    std::iter::once(&r.node).chain(descendants.iter()),
-                ) {
-                    return Err(NodeDevError::forbidden(format!(
-                        "permission denied: copy the principal node {ws}:{path}"
-                    )));
-                }
                 p.descendants = descendants.iter().map(|d| loc(&ws, d)).collect();
                 Ok(Ok(p))
             }

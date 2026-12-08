@@ -77,6 +77,18 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
             rls_filter::can_create_at_path(&dest, &r.node.node_type, auth, &perm),
             &format!("create at {ws}:{dest}"),
         )?;
+        // Also refused by the transaction's move; refused here first so the
+        // plan says so (rls_filter::principal_move_refused).
+        let desc = self.descendants(scope, &ws, &r.node.path).await?;
+        if let Some(p) = rls_filter::principal_move_refused(
+            auth,
+            &perm,
+            std::iter::once(&r.node).chain(desc.iter()),
+        ) {
+            return Err(NodeDevError::forbidden(format!(
+                "permission denied: move the principal node {ws}:{p}"
+            )));
+        }
         if dest == r.path {
             return Err(NodeDevError::invalid("the move does not change the path"));
         }
@@ -97,7 +109,6 @@ impl<S: Storage + TransactionalStorage> NodeDevService<S> {
         if let Some(c) = self.check_revision(index, scope, &ws, &r.node, expected) {
             return Ok(Err(c));
         }
-        let desc = self.descendants(scope, &ws, &r.node.path).await?;
         if let Some(p) = std::iter::once(&r.node)
             .chain(desc.iter())
             .find(|n| n.published_at.is_some())

@@ -127,6 +127,25 @@ impl<S: Storage + TransactionalStorage> NodeService<S> {
         }
     }
 
+    /// Refuse a move or rename of a subtree that holds a user, group or role
+    /// unless the caller is the system or a system administrator
+    /// (`rls_filter::principal_move_refused`). No auth context is refused by
+    /// the checks around it.
+    pub(crate) fn refuse_principal_move<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = &'a models::nodes::Node>,
+    ) -> raisin_error::Result<()> {
+        let Some(auth) = &self.auth_context else {
+            return Ok(());
+        };
+        match rls_filter::principal_move_refused(auth, &self.permission_scope(), nodes) {
+            Some(p) => Err(raisin_error::Error::PermissionDenied(format!(
+                "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Check if user can perform an operation on a node.
     pub(crate) async fn check_rls_permission(
         &self,

@@ -256,11 +256,33 @@ pub fn principal_copy_refused<'a>(
     scope: &PermissionScope,
     nodes: impl IntoIterator<Item = &'a Node>,
 ) -> Option<String> {
+    first_principal(auth, scope, nodes, Operation::Create)
+}
+
+/// Whether `nodes` (a subtree a move or rename would re-path) hold a principal
+/// node the caller may not move: the path of the first one. A principal's path
+/// is part of who it is (a user's home is the root of every `auth.home`
+/// condition), so only the system and a system administrator move one, also
+/// when a grant lets the caller update it.
+pub fn principal_move_refused<'a>(
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    nodes: impl IntoIterator<Item = &'a Node>,
+) -> Option<String> {
+    first_principal(auth, scope, nodes, Operation::Update)
+}
+
+fn first_principal<'a>(
+    auth: &AuthContext,
+    scope: &PermissionScope,
+    nodes: impl IntoIterator<Item = &'a Node>,
+    op: Operation,
+) -> Option<String> {
     nodes
         .into_iter()
         .find(|n| {
             !principal_keys(scope, &n.node_type).is_empty()
-                && shortcut(auth, scope, &n.path, Operation::Create) != Some(true)
+                && shortcut(auth, scope, &n.path, op) != Some(true)
         })
         .map(|n| n.path.clone())
 }

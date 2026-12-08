@@ -78,6 +78,18 @@ pub async fn move_node_tree(
             std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
         )
         .map_err(raisin_error::Error::PermissionDenied)?;
+        // A subtree that holds a user, group or role moves only for the system
+        // or a system administrator (rls_filter::principal_move_refused).
+        let scope = raisin_models::permissions::PermissionScope::new(workspace, branch.as_str());
+        if let Some(p) = raisin_core::services::rls_filter::principal_move_refused(
+            &auth,
+            &scope,
+            std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
+        ) {
+            return Err(raisin_error::Error::PermissionDenied(format!(
+                "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
+            )));
+        }
     }
 
     tracing::info!(
