@@ -31,13 +31,10 @@ pub struct RaisinFunctionApiCallbacks {
     /// must not be able to refuse or forge (e.g. outbound email records).
     /// Never exposed as a `raisin.*` method.
     pub system_node_create: Option<NodeCreateCallback>,
-    /// Reads that run as the SYSTEM, for `raisin.admin.*` in a function that
-    /// declares `requiresAdmin: true`. Used by nothing else.
+    /// Node reads that run as the SYSTEM, for `raisin.admin.nodes.get` and
+    /// `getById` in a function that declares `requiresAdmin: true`.
     pub system_node_get: Option<NodeGetCallback>,
     pub system_node_get_by_id: Option<NodeGetByIdCallback>,
-    pub system_node_query: Option<NodeQueryCallback>,
-    pub system_node_get_children: Option<NodeGetChildrenCallback>,
-    pub system_sql_query: Option<SqlQueryCallback>,
     pub node_update: Option<NodeUpdateCallback>,
     pub node_delete: Option<NodeDeleteCallback>,
     pub node_update_property: Option<NodeUpdatePropertyCallback>,

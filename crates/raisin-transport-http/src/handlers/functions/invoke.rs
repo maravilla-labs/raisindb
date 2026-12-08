@@ -612,7 +612,7 @@ async fn execute_function_inline(
         allowed_urls = ?loaded.metadata.network_policy.allowed_urls,
         "execute_function_inline: network policy"
     );
-    let api = build_function_api_on_branch(
+    let mut api = build_function_api_on_branch(
         state,
         tenant_id,
         repo,
@@ -621,6 +621,10 @@ async fn execute_function_inline(
         tx_auth_context,
         Some(caller),
     );
+    // just built, so not shared yet
+    if let Some(api) = std::sync::Arc::get_mut(&mut api) {
+        api.set_system_reads(requires_admin);
+    }
     let executor = FunctionExecutor::new();
 
     let result = executor

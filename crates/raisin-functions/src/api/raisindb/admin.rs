@@ -5,29 +5,19 @@
 
 //! Admin-escalated node and SQL operation implementations for RaisinFunctionApi
 //!
-//! In a function that declares `requiresAdmin: true`, the admin READS (node
-//! get, query, children and SELECT statements) run as the system. Without the
-//! flag, and for every write, they run with the function's own auth context.
+//! In a function that declares `requiresAdmin: true`, `admin.nodes.get` and
+//! `admin.nodes.getById` read as the system. Every other admin operation, and
+//! every one without the declaration, runs with the function's own auth context.
 
 use raisin_error::Result;
 use serde_json::Value;
 
 use super::RaisinFunctionApi;
 
-/// Only a plain `SELECT` is read as the system: `sql.query` runs any statement.
-fn is_select(sql: &str) -> bool {
-    let sql = sql.trim_start();
-    sql.get(..6)
-        .is_some_and(|w| w.eq_ignore_ascii_case("select"))
-        && !sql.trim_end().trim_end_matches(';').contains(';')
-}
-
 impl RaisinFunctionApi {
     /// The system read to use instead of the function's own, if it may.
     fn escalated<'a, T>(&self, system: &'a Option<T>) -> Option<&'a T> {
-        system
-            .as_ref()
-            .filter(|_| self.context.allows_admin_escalation)
+        system.as_ref().filter(|_| self.system_reads)
     }
 
     // ========== Admin Node Operations ==========
@@ -92,10 +82,7 @@ impl RaisinFunctionApi {
         workspace: &str,
         query: Value,
     ) -> Result<Vec<Value>> {
-        match self.escalated(&self.callbacks.system_node_query) {
-            Some(read) => read(workspace.to_string(), query).await,
-            None => self.impl_node_query(workspace, query).await,
-        }
+        self.impl_node_query(workspace, query).await
     }
 
     pub(crate) async fn impl_admin_node_get_children(
@@ -104,13 +91,8 @@ impl RaisinFunctionApi {
         parent_path: &str,
         limit: Option<u32>,
     ) -> Result<Vec<Value>> {
-        match self.escalated(&self.callbacks.system_node_get_children) {
-            Some(read) => read(workspace.to_string(), parent_path.to_string(), limit).await,
-            None => {
-                self.impl_node_get_children(workspace, parent_path, limit)
-                    .await
-            }
-        }
+        self.impl_node_get_children(workspace, parent_path, limit)
+            .await
     }
 
     // ========== Admin SQL Operations ==========
@@ -120,10 +102,7 @@ impl RaisinFunctionApi {
         sql: &str,
         params: Vec<Value>,
     ) -> Result<Value> {
-        match self.escalated(&self.callbacks.system_sql_query) {
-            Some(read) if is_select(sql) => read(sql.to_string(), params).await,
-            _ => self.impl_sql_query(sql, params).await,
-        }
+        self.impl_sql_query(sql, params).await
     }
 
     pub(crate) async fn impl_admin_sql_execute(

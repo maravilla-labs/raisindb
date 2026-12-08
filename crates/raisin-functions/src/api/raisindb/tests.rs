@@ -1170,49 +1170,38 @@ mod flow_context {
     }
 }
 
-/// `raisin.admin.*` reads as the system only for a function that declares
-/// `requiresAdmin`, and only for reads.
+/// `raisin.admin.nodes.get` reads as the system only for a function that
+/// declares `requiresAdmin`; the execution context's escalation is not enough,
+/// and SQL never escalates.
 #[tokio::test]
 async fn admin_reads_escalate_only_when_declared() {
-    fn api(escalation: bool) -> RaisinFunctionApi {
-        let who = |name: &'static str| -> Option<crate::api::SqlQueryCallback> {
+    fn api(context_escalation: bool, declared: bool) -> RaisinFunctionApi {
+        let node = |name: &'static str| -> Option<crate::api::NodeGetCallback> {
             Some(std::sync::Arc::new(move |_, _| {
-                Box::pin(async move { Ok(serde_json::json!(name)) })
+                Box::pin(async move { Ok(Some(serde_json::json!(name))) })
             }))
         };
+        let sql: Option<crate::api::SqlQueryCallback> = Some(std::sync::Arc::new(|_, _| {
+            Box::pin(async { Ok(serde_json::json!("caller")) })
+        }));
         let callbacks = RaisinFunctionApiCallbacks {
-            sql_query: who("caller"),
-            system_sql_query: who("system"),
+            node_get: node("caller"),
+            system_node_get: node("system"),
+            sql_query: sql,
             ..Default::default()
         };
         let ctx = ExecutionContext::new("tenant1", "repo1", "main", "test-user")
-            .with_admin_escalation(escalation);
-        RaisinFunctionApi::new(ctx, NetworkPolicy::default(), callbacks)
+            .with_admin_escalation(context_escalation);
+        RaisinFunctionApi::new(ctx, NetworkPolicy::default(), callbacks).with_system_reads(declared)
     }
-    let select = "  select 1 FROM ws";
-    assert_eq!(
-        api(true)
-            .impl_admin_sql_query(select, vec![])
-            .await
-            .unwrap(),
-        "system"
-    );
-    assert_eq!(
-        api(false)
-            .impl_admin_sql_query(select, vec![])
-            .await
-            .unwrap(),
-        "caller"
-    );
-    // an ordinary query never escalates, and neither does a write sent as one
-    assert_eq!(
-        api(true).impl_sql_query(select, vec![]).await.unwrap(),
-        "caller"
-    );
-    for write in ["DELETE FROM ws", "SELECT 1; DELETE FROM ws"] {
-        assert_eq!(
-            api(true).impl_admin_sql_query(write, vec![]).await.unwrap(),
-            "caller"
-        );
-    }
+    let admin = api(false, true).impl_admin_node_get("ws", "/a").await;
+    assert_eq!(admin.unwrap().unwrap(), "system");
+    let undeclared = api(true, false).impl_admin_node_get("ws", "/a").await;
+    assert_eq!(undeclared.unwrap().unwrap(), "caller");
+    let ordinary = api(true, true).impl_node_get("ws", "/a").await;
+    assert_eq!(ordinary.unwrap().unwrap(), "caller");
+    let sql = api(true, true)
+        .impl_admin_sql_query("SELECT 1", vec![])
+        .await;
+    assert_eq!(sql.unwrap(), "caller");
 }

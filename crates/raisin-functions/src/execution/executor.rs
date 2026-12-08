@@ -444,7 +444,8 @@ where
         )
         .with_secret_policy(metadata.secret_policy.clone())
         .with_email_policy(metadata.email_policy.clone())
-        .with_identity_policy(metadata.identity_policy.clone()),
+        .with_identity_policy(metadata.identity_policy.clone())
+        .with_system_reads(requires_admin),
     );
 
     // 6. Create loaded function with sibling files for module resolution

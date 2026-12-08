@@ -96,6 +96,10 @@ pub struct RaisinFunctionApi {
     pub(crate) identity_policy: IdentityPolicy,
     /// Callbacks for operations
     pub(crate) callbacks: RaisinFunctionApiCallbacks,
+    /// The function node declares `requiresAdmin`: its admin node reads run as
+    /// the system. Set only from that declaration, never from the execution
+    /// context (a surface may allow `asAdmin()` for its own reasons).
+    system_reads: bool,
     /// Captured logs
     pub(crate) logs: Arc<Mutex<Vec<LogEntry>>>,
 }
@@ -119,8 +123,21 @@ impl RaisinFunctionApi {
             email_policy: EmailPolicy::default(),
             identity_policy: IdentityPolicy::default(),
             callbacks,
+            system_reads: false,
             logs: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Let the admin node reads run as the system: pass what the function node
+    /// declares as `requiresAdmin`.
+    pub fn with_system_reads(mut self, requires_admin: bool) -> Self {
+        self.system_reads = requires_admin;
+        self
+    }
+
+    /// [`Self::with_system_reads`] for an API that is already built.
+    pub fn set_system_reads(&mut self, requires_admin: bool) {
+        self.system_reads = requires_admin;
     }
 
     /// Grant this API surface the function's declared secret policy.
