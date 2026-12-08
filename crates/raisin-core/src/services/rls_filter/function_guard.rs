@@ -7,19 +7,31 @@
 //! every workspace, like a principal's: only the system, a system administrator
 //! or a grant whose `fields` names the key sets them.
 //!
-//! A function that runs privileged makes its code privileged too: editing its
-//! `entry_file` / `language`, or writing any node under it (its code assets),
-//! is running code as the system. Those writes need the same explicit grant.
+//! The functions workspace is code: functions, the files and modules they load
+//! (an entry file or a `../dir/` import may sit anywhere in the workspace, also
+//! outside the function's own folder), the triggers that decide when they run,
+//! the flows that call them, the agents that use them as tools. A function that
+//! runs as the system runs whatever of that it loads, so no write there is an
+//! ordinary editor's: every key of every node needs a grant whose `fields`
+//! names it, and a move, rename or copy (which writes no key, but replaces code
+//! all the same) is the system's or a system administrator's. The system
+//! (package install, the engine) and administrators write it as before; no
+//! stock or Studio role grants writes there.
 
 use raisin_models::auth::AuthContext;
 use raisin_models::nodes::properties::PropertyValue;
 use raisin_models::nodes::Node;
 use raisin_models::permissions::{Operation, PermissionScope};
 
-use super::candidate_node;
-use super::context::evaluate_rel_condition;
-use super::fields::{create_grants, shortcut, uncovered};
-use super::matching::matching_permissions;
+use super::fields::shortcut;
+
+/// The workspace functions are loaded from (and their code, triggers and flows).
+pub const FUNCTIONS_WORKSPACE: &str = "functions";
+
+/// Whether `scope` is the functions workspace.
+pub(super) fn is_functions_workspace(scope: &PermissionScope) -> bool {
+    scope.workspace == FUNCTIONS_WORKSPACE
+}
 
 /// The function node type.
 pub const FUNCTION_TYPE: &str = "raisin:Function";
@@ -86,68 +98,9 @@ pub(super) fn function_keys(
     }
 }
 
-/// Which of `keys` the caller may NOT write on a node under a function that
-/// runs privileged (its code): every key needs a grant whose `fields` names it
-/// (or the system, or a system administrator). `existing` is the stored node
-/// for an update, `None` for a create (or a node moved in) at `path`.
-pub fn forbidden_privileged_code_fields(
-    path: &str,
-    node_type: &str,
-    existing: Option<&Node>,
-    keys: &[String],
-    auth: &AuthContext,
-    scope: &PermissionScope,
-) -> Vec<String> {
-    if keys.is_empty() {
-        return Vec::new();
-    }
-    let op = if existing.is_some() {
-        Operation::Update
-    } else {
-        Operation::Create
-    };
-    match shortcut(auth, scope, path, op) {
-        Some(true) => return Vec::new(),
-        Some(false) => return keys.to_vec(),
-        None => {}
-    }
-    let Some(perms) = auth.permissions() else {
-        return keys.to_vec();
-    };
-    let candidate;
-    let (target, grants) = match existing {
-        Some(n) => (
-            n,
-            matching_permissions(n, &perms.permissions, scope, Operation::Update),
-        ),
-        None => {
-            candidate = candidate_node(path, node_type);
-            (
-                &candidate,
-                create_grants(path, node_type, &perms.permissions, scope),
-            )
-        }
-    };
-    // A graph (`RELATES`) condition is not evaluated here: it covers nothing
-    // (fail closed).
-    let grants: Vec<_> = grants
-        .into_iter()
-        .filter(|p| match &p.condition {
-            Some(c) => evaluate_rel_condition(c, target, auth),
-            None => true,
-        })
-        .collect();
-    let all: Vec<&str> = keys.iter().map(String::as_str).collect();
-    uncovered(keys, &grants, &all)
-}
-
-/// Whether the caller may move a node into, or out of, the code of a function
-/// that runs privileged (`None`: allowed). Only the system and a system
-/// administrator do: a move writes no field, but it replaces code all the same.
-pub fn privileged_code_move_refused(
-    auth: &AuthContext,
-    scope: &PermissionScope,
-    path: &str,
-) -> bool {
-    shortcut(auth, scope, path, Operation::Update) != Some(true)
+/// Whether the caller may NOT move, rename or copy a node at `path` in the
+/// workspace of `scope`: in the functions workspace only the system and a
+/// system administrator restructure code.
+pub fn code_restructure_refused(auth: &AuthContext, scope: &PermissionScope, path: &str) -> bool {
+    is_functions_workspace(scope) && shortcut(auth, scope, path, Operation::Update) != Some(true)
 }

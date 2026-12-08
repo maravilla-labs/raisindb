@@ -62,8 +62,7 @@ pub async fn copy_node_tree(
         )
     };
 
-    // Code is not copied into a function that runs as the system, but by an
-    // administrator (content import excepted).
+    // Nor is code copied but by an administrator.
     let auth = {
         let meta = tx
             .metadata
@@ -71,28 +70,14 @@ pub async fn copy_node_tree(
             .map_err(|e| raisin_error::Error::storage(format!("Lock error: {}", e)))?;
         meta.auth_context.clone()
     };
-    if auth.is_some() || !tx.is_content_import() {
-        let target = format!(
-            "{}/{}",
-            target_parent.trim_end_matches('/'),
-            new_name.unwrap_or("x")
-        );
-        let f = super::function_code::privileged_function_above(
-            tx,
-            (&tenant_id, &repo_id, &branch),
-            workspace,
-            &target,
-            auth.as_deref(),
-        )
-        .await?;
-        super::function_code::refuse_code_move(
-            auth.as_deref(),
-            workspace,
-            &branch,
-            f,
-            &format!("copy '{source_path}' to '{target_parent}'"),
-        )?;
-    }
+    super::function_code::refuse_code_restructure(
+        auth.as_deref(),
+        tx.is_content_import(),
+        workspace,
+        &branch,
+        source_path,
+        &format!("copy '{source_path}' to '{target_parent}'"),
+    )?;
 
     // Delegate to storage layer's optimized copy_node_tree implementation
     // This handles all recursion, ID mapping, fractional index preservation, and atomicity

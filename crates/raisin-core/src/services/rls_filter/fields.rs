@@ -311,25 +311,50 @@ fn node_principal_keys(scope: &PermissionScope, node: &Node) -> &'static [&'stat
     principal_keys_of(scope, &node.node_type, &node.effective_supertypes())
 }
 
-/// The keys only an explicit field grant covers on a write: the principal
-/// keys, or a function's privilege keys (by type, in every workspace; see
-/// `function_guard`). `stored` is the node as stored, for an update. Unlike a
-/// principal, a function still moves and copies like any other node.
+/// The keys only an explicit field grant (one whose `fields` names the key)
+/// covers on a write.
+#[derive(Clone, Copy)]
+pub(super) enum Guard {
+    /// These keys (a principal's, a function's privilege keys).
+    Keys(&'static [&'static str]),
+    /// Every key: a node of the functions workspace (`function_guard`).
+    All,
+}
+
+impl Guard {
+    fn covers(self, key: &str) -> bool {
+        match self {
+            Guard::Keys(k) => k.contains(&key),
+            Guard::All => true,
+        }
+    }
+}
+
+/// What a write of a node of `node_type` / `supertypes` in `scope` guards:
+/// in the functions workspace every key of every node (code, triggers, flows,
+/// functions and agents all decide what runs, and how); elsewhere a
+/// principal's keys or a function's privilege keys (by type, see
+/// `function_guard`). `stored` is the node as stored, for an update.
 fn guarded_keys(
     scope: &PermissionScope,
     node_type: &str,
     supertypes: &[String],
     stored: Option<&Node>,
-) -> &'static [&'static str] {
+) -> Guard {
+    if super::function_guard::is_functions_workspace(scope) {
+        return Guard::All;
+    }
     match principal_keys_of(scope, node_type, supertypes) {
-        [] => super::function_guard::function_keys(node_type, supertypes, stored),
-        keys => keys,
+        [] => Guard::Keys(super::function_guard::function_keys(
+            node_type, supertypes, stored,
+        )),
+        keys => Guard::Keys(keys),
     }
 }
 
 /// Whether a write that changes a node's type from `old_type` to `new_type`
-/// turns a node into a principal or a principal into something else, by a
-/// caller who is neither the system nor a system administrator. Such a change
+/// turns a node into a principal or a function, or one into something else,
+/// by a caller who is neither the system nor a system administrator. Such a change
 /// would set or drop every principal key at once.
 pub fn principal_type_change_refused(
     auth: &AuthContext,
@@ -341,8 +366,11 @@ pub fn principal_type_change_refused(
     if old.0 == new.0 {
         return false;
     }
+    let function = |t: (&str, &[String])| super::function_guard::is_function_type(t.0, t.1);
     if principal_keys_of(scope, old.0, old.1).is_empty()
         && principal_keys_of(scope, new.0, new.1).is_empty()
+        && !function(old)
+        && !function(new)
     {
         return false;
     }
@@ -412,14 +440,10 @@ pub(super) fn shortcut(
 /// The keys of `keys` that none of `grants` covers. A grant without a field
 /// list covers all of them, except the `principal` keys: one of those is
 /// covered only by a grant whose `fields` names it.
-pub(super) fn uncovered(
-    keys: &[String],
-    grants: &[&Permission],
-    principal: &[&str],
-) -> Vec<String> {
+pub(super) fn uncovered(keys: &[String], grants: &[&Permission], principal: Guard) -> Vec<String> {
     keys.iter()
         .filter(|k| {
-            if principal.contains(&k.as_str()) {
+            if principal.covers(k) {
                 !grants
                     .iter()
                     .any(|g| g.fields.as_ref().is_some_and(|f| f.iter().any(|f| f == *k)))
@@ -516,7 +540,7 @@ pub async fn forbidden_update_fields_async(
 
 /// The create grants that admit a node of `node_type` at `path`, conditions
 /// evaluated on the candidate node (the rule of `can_create_at_path`).
-pub(super) fn create_grants<'a>(
+fn create_grants<'a>(
     path: &str,
     node_type: &str,
     perms: &'a [Permission],

@@ -125,17 +125,6 @@ pub async fn check_create_permission(
                 )
             };
             refuse_fields("create", &node.path, &refused)?;
-            refuse_code_write(
-                tx,
-                (tid, rid, br),
-                workspace,
-                &scope,
-                node,
-                None,
-                &keys,
-                &auth,
-            )
-            .await?;
             Ok(())
         }
         None => {
@@ -263,17 +252,6 @@ pub async fn check_put_permission(
                     )
                 };
                 refuse_fields("create", &node.path, &refused)?;
-                refuse_code_write(
-                    tx,
-                    (tid, rid, br),
-                    workspace,
-                    &scope,
-                    node,
-                    None,
-                    &keys,
-                    &auth,
-                )
-                .await?;
             } else if let Some(existing) = existing_node {
                 // UPDATE operation
                 let allowed = if use_graph {
@@ -300,7 +278,7 @@ pub async fn check_put_permission(
                 // Judged as what the node IS NOW: its stored membership set and
                 // the one its type resolves to today (a type redefined to extend a
                 // principal type, or a node stored before membership was stamped).
-                let judged = with_current_membership(tx, workspace, existing, &auth).await;
+                let mut judged = with_current_membership(tx, workspace, existing, &auth).await;
                 let new_supertypes = membership(tx, workspace, &node.node_type, &auth).await;
                 if rls_filter::principal_type_change_refused(
                     &auth,
@@ -314,29 +292,37 @@ pub async fn check_put_permission(
                         existing.path, existing.node_type, node.node_type
                     )));
                 }
+                // The keys are judged against what the node was AND what it
+                // becomes: a type change that is allowed (to a sibling type, say)
+                // does not shed a guard either side has.
+                if existing.node_type != node.node_type && !auth.is_system {
+                    let mut all = judged.effective_supertypes();
+                    for t in std::iter::once(&node.node_type).chain(new_supertypes.iter()) {
+                        if !all.contains(t) {
+                            all.push(t.clone());
+                        }
+                    }
+                    judged.properties.insert(
+                        raisin_models::nodes::RESERVED_SUPERTYPES_KEY.to_string(),
+                        raisin_models::nodes::properties::PropertyValue::Array(
+                            all.into_iter()
+                                .map(raisin_models::nodes::properties::PropertyValue::String)
+                                .collect(),
+                        ),
+                    );
+                }
                 // Nor may a user, group or role be moved or renamed (a put with
                 // another path is how a transaction moves a node).
                 if existing.path != node.path {
-                    // Nor moved into or out of the code of a function that runs
-                    // as the system.
-                    use crate::transaction::context::nodes::function_code as fc;
-                    for p in [&existing.path, &node.path] {
-                        let f = fc::privileged_function_above(
-                            tx,
-                            (tid, rid, br),
-                            workspace,
-                            p,
-                            Some(&auth),
-                        )
-                        .await?;
-                        fc::refuse_code_move(
-                            Some(&auth),
-                            workspace,
-                            br,
-                            f,
-                            &format!("move '{}'", existing.path),
-                        )?;
-                    }
+                    // Nor is code moved or renamed but by an administrator.
+                    crate::transaction::context::nodes::function_code::refuse_code_restructure(
+                        Some(&auth),
+                        false,
+                        workspace,
+                        br,
+                        &existing.path,
+                        &format!("move '{}'", existing.path),
+                    )?;
                     if let Some(p) =
                         rls_filter::principal_move_refused(&auth, &scope, std::iter::once(&judged))
                     {
@@ -362,17 +348,6 @@ pub async fn check_put_permission(
                     rls_filter::forbidden_update_fields(&judged, &keys, &auth, &scope)
                 };
                 refuse_fields("update", &existing.path, &refused)?;
-                refuse_code_write(
-                    tx,
-                    (tid, rid, br),
-                    workspace,
-                    &scope,
-                    node,
-                    Some(&judged),
-                    &keys,
-                    &auth,
-                )
-                .await?;
                 // A key judged unchanged only because it is the stored value in another
                 // representation (rls_filter::same_value) keeps the STORED value when the
                 // caller may not change it: equivalence never persists a new representation
@@ -481,43 +456,4 @@ async fn with_current_membership(
         ),
     );
     judged
-}
-
-/// A write under a function that runs as the system is a write of its code:
-/// every key needs a grant naming it (`rls_filter::forbidden_privileged_code_fields`).
-#[allow(clippy::too_many_arguments)]
-async fn refuse_code_write(
-    tx: &RocksDBTransaction,
-    ids: (&str, &str, &str),
-    workspace: &str,
-    scope: &raisin_models::permissions::PermissionScope,
-    node: &Node,
-    existing: Option<&Node>,
-    keys: &[String],
-    auth: &raisin_models::auth::AuthContext,
-) -> Result<()> {
-    use crate::transaction::context::nodes::function_code as fc;
-    let path = existing.map(|e| e.path.as_str()).unwrap_or(&node.path);
-    let Some(function) =
-        fc::privileged_function_above(tx, ids, workspace, path, Some(auth)).await?
-    else {
-        return Ok(());
-    };
-    let refused = raisin_core::services::rls_filter::forbidden_privileged_code_fields(
-        path,
-        &node.node_type,
-        existing,
-        keys,
-        auth,
-        scope,
-    );
-    if refused.is_empty() {
-        return Ok(());
-    }
-    Err(raisin_error::Error::PermissionDenied(format!(
-        "Cannot write {} of '{}': it is code of '{}', which runs as the system",
-        refused.join(", "),
-        path,
-        function
-    )))
 }

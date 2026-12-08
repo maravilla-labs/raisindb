@@ -500,19 +500,28 @@ async fn a_subtype_of_an_ai_agent_is_guarded_like_one() {
         write(editor.clone(), with_roles.clone(), true).await
     ));
 
-    // Created by the system; the editor may change its prompt, not its rights.
+    // Created by the system; a grant naming the prompt changes it, not the
+    // agent's rights (in the functions workspace a wide grant writes nothing).
     write(AuthContext::system(), helper.clone(), true)
         .await
         .unwrap();
+    let prompter = alice_with(
+        false,
+        vec![
+            Permission::new("**", vec![Operation::Read, Operation::Update])
+                .with_fields(vec!["system_prompt".to_string()]),
+        ],
+    );
     let mut prompt = helper.clone();
     prompt
         .properties
         .insert("system_prompt".into(), s("Be brief"));
-    write(editor.clone(), prompt, false).await.unwrap();
+    assert!(denied(write(editor.clone(), prompt.clone(), false).await));
+    write(prompter.clone(), prompt, false).await.unwrap();
     let mut ctx = helper.clone();
     ctx.properties
         .insert("execution_context".into(), s("system"));
-    assert!(denied(write(editor.clone(), ctx, false).await));
+    assert!(denied(write(prompter, ctx, false).await));
 }
 
 #[tokio::test]
@@ -713,12 +722,70 @@ async fn the_code_of_a_function_that_runs_as_the_system_is_an_administrator_s() 
         .insert("execution_context".into(), s("system"));
     assert!(denied(write(editor.clone(), plain, false).await));
 
-    // A function that runs with its caller's rights keeps an editor's code.
+    // Code outside any function (a shared `../` module) is code all the same,
+    // as is a plain function's (a system function may import either).
+    let mut shared = get("/scratch/evil.js").await;
+    shared.properties.insert("code".into(), s("worse"));
+    assert!(denied(write(editor.clone(), shared, false).await));
     let mut pjs = get("/lib/plain/index.js").await;
     pjs.properties.insert("code".into(), s("better"));
-    write(editor.clone(), pjs, false).await.unwrap();
-    // And an administrator edits the system function's code.
+    assert!(denied(write(editor.clone(), pjs.clone(), false).await));
+    // The system function itself is not moved or renamed away either.
+    let tx = begin(&st, editor.clone()).await.unwrap();
+    assert!(denied(tx.move_node_tree(F, "tool", "/lib/tool-old").await));
+    // A grant naming the fields writes them; an administrator writes code.
+    let coder = alice_with(
+        false,
+        vec![
+            Permission::new("**", vec![Operation::Read, Operation::Update])
+                .with_fields(vec!["code".to_string()]),
+        ],
+    );
+    write(coder, pjs, false).await.unwrap();
     let mut js = get("/lib/tool/index.js").await;
     js.properties.insert("code".into(), s("fixed"));
     write(alice(true), js, false).await.unwrap();
+    let tx = begin(&st, alice(true)).await.unwrap();
+    tx.move_node_tree(F, "evil", "/lib/evil.js").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_node_is_not_turned_into_a_function_by_an_editor() {
+    let (_dir, st) = storage().await;
+    for name in ["raisin:Function", "raisin:Asset"] {
+        let nt: NodeType = serde_json::from_value(serde_json::json!({
+            "name": name, "strict": false, "allowed_children": ["*"]
+        }))
+        .unwrap();
+        st.node_types()
+            .upsert(
+                BranchScope::new(T, R, B),
+                nt,
+                CommitMetadata::system("seed"),
+            )
+            .await
+            .unwrap();
+    }
+    let mut w = Workspace::new("content".to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(st.clone())
+        .put(T, R, w)
+        .await
+        .unwrap();
+    let a = node("a", "/a", "raisin:Asset", &[("title", s("t"))]);
+    let tx = begin(&st, AuthContext::system()).await.unwrap();
+    tx.add_node("content", &a).await.unwrap();
+    tx.commit().await.unwrap();
+    let editor = alice_with(
+        false,
+        vec![Permission::new(
+            "**",
+            vec![Operation::Read, Operation::Update],
+        )],
+    );
+    let mut f = a.clone();
+    f.node_type = "raisin:Function".into();
+    let tx = begin(&st, editor).await.unwrap();
+    assert!(denied(tx.put_node("content", &f).await));
 }

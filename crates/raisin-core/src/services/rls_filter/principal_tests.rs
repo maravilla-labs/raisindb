@@ -351,9 +351,13 @@ fn an_agent_s_rights_are_admin_only_in_any_workspace() {
     agent.node_type = "raisin:AIAgent".to_string();
     agent.workspace = Some("functions".to_string());
     assert_eq!(forbidden_update_fields(&agent, &k, &editor, &functions), k);
-    assert!(
-        forbidden_update_fields(&agent, &keys(&["system_prompt"]), &editor, &functions).is_empty()
-    );
+    assert!(forbidden_update_fields(
+        &agent,
+        &keys(&["system_prompt"]),
+        &editor,
+        &PermissionScope::new("ai", "main")
+    )
+    .is_empty());
 }
 
 #[test]
@@ -389,9 +393,13 @@ fn a_subtype_of_an_agent_is_guarded_like_one() {
     );
     assert!(is_agent(&helper));
     assert_eq!(forbidden_update_fields(&helper, &k, &editor, &functions), k);
-    assert!(
-        forbidden_update_fields(&helper, &keys(&["system_prompt"]), &editor, &functions).is_empty()
-    );
+    assert!(forbidden_update_fields(
+        &helper,
+        &keys(&["system_prompt"]),
+        &editor,
+        &PermissionScope::new("ai", "main")
+    )
+    .is_empty());
 
     // Created as that subtype (the membership resolved from its type).
     assert_eq!(
@@ -416,10 +424,17 @@ fn a_subtype_of_an_agent_is_guarded_like_one() {
     // Moved.
     assert!(principal_move_refused(&editor, &functions, [&helper]).is_some());
 
-    // Not an agent: an ordinary node with a `roles` field.
+    // Not an agent: an ordinary node with a `roles` field (outside the
+    // functions workspace, where every key is guarded).
     helper.properties.remove("$supertypes");
     assert!(!is_agent(&helper));
-    assert!(forbidden_update_fields(&helper, &keys(&["roles"]), &editor, &functions).is_empty());
+    assert!(forbidden_update_fields(
+        &helper,
+        &keys(&["roles"]),
+        &editor,
+        &PermissionScope::new("ai", "main")
+    )
+    .is_empty());
 }
 
 #[test]
@@ -444,7 +459,8 @@ fn a_function_s_privileges_are_guarded_by_type_in_every_workspace() {
         "resource_limits",
         "mcp_proxy",
     ]);
-    for ws in ["functions", "content"] {
+    // (In the functions workspace every key is guarded besides: see below.)
+    for ws in ["ai", "content"] {
         let scope = PermissionScope::new(ws, "main");
         let mut f = own_user_node();
         f.node_type = "raisin:Function".to_string();
@@ -502,7 +518,7 @@ fn a_function_s_privileges_are_guarded_by_type_in_every_workspace() {
 }
 
 #[test]
-fn the_code_of_a_privileged_function_needs_an_explicit_grant() {
+fn the_functions_workspace_is_written_only_with_named_fields() {
     let scope = PermissionScope::new("functions", "main");
     let editor = alice(
         vec![Permission::new(
@@ -515,66 +531,92 @@ fn the_code_of_a_privileged_function_needs_an_explicit_grant() {
         false,
     );
     let k = keys(&["file", "title"]);
-    let mut asset = own_user_node();
-    asset.node_type = "raisin:Asset".to_string();
-    asset.path = "/lib/tool/index.js".to_string();
-    assert_eq!(
-        forbidden_privileged_code_fields(
-            "/lib/tool/index.js",
-            "raisin:Asset",
-            Some(&asset),
-            &k,
-            &editor,
-            &scope
-        ),
-        k
-    );
-    assert_eq!(
-        forbidden_privileged_code_fields(
-            "/lib/tool/evil.js",
-            "raisin:Asset",
-            None,
-            &k,
-            &editor,
-            &scope
-        ),
-        k
-    );
-    assert!(privileged_code_move_refused(
-        &editor,
-        &scope,
-        "/lib/tool/index.js"
-    ));
-    let admin = alice(vec![], true);
-    assert!(forbidden_privileged_code_fields(
-        "/lib/tool/index.js",
-        "raisin:Asset",
-        Some(&asset),
-        &k,
-        &admin,
-        &scope
-    )
-    .is_empty());
-    assert!(!privileged_code_move_refused(
-        &admin,
-        &scope,
-        "/lib/tool/index.js"
-    ));
+    // Code anywhere in the workspace (a shared `../` module included), a
+    // trigger, a function's harmless fields: none is a wide grant's.
+    for (path, node_type) in [
+        ("/lib/shared/util.js", "raisin:Asset"),
+        ("/lib/tool/index.js", "raisin:Asset"),
+        ("/triggers/on-x", "raisin:Trigger"),
+        ("/lib/tool", "raisin:Function"),
+    ] {
+        let mut n = own_user_node();
+        n.node_type = node_type.to_string();
+        n.path = path.to_string();
+        assert_eq!(
+            forbidden_update_fields(&n, &k, &editor, &scope),
+            k,
+            "{path}"
+        );
+        assert_eq!(
+            forbidden_create_fields(path, node_type, &k, &editor, &scope),
+            k,
+            "{path}"
+        );
+        assert!(code_restructure_refused(&editor, &scope, path), "{path}");
+    }
+    // A grant naming the fields, an administrator and the system still write.
     let named = alice(
         vec![Permission::new(
-            "/lib/tool/**",
+            "/lib/**",
             vec![raisin_models::permissions::Operation::Update],
         )
         .with_fields(vec!["file".to_string(), "title".to_string()])],
         false,
     );
-    assert!(forbidden_privileged_code_fields(
-        "/lib/tool/index.js",
-        "raisin:Asset",
-        Some(&asset),
-        &k,
-        &named,
-        &scope
-    )
-    .is_empty());
+    let mut js = own_user_node();
+    js.node_type = "raisin:Asset".to_string();
+    js.path = "/lib/shared/util.js".to_string();
+    assert!(forbidden_update_fields(&js, &k, &named, &scope).is_empty());
+    let admin = alice(vec![], true);
+    assert!(forbidden_update_fields(&js, &k, &admin, &scope).is_empty());
+    assert!(!code_restructure_refused(
+        &admin,
+        &scope,
+        "/lib/shared/util.js"
+    ));
+    assert!(!code_restructure_refused(
+        &AuthContext::system(),
+        &scope,
+        "/lib/x"
+    ));
+    // Elsewhere a move is not a code move.
+    assert!(!code_restructure_refused(
+        &editor,
+        &PermissionScope::new("content", "main"),
+        "/x"
+    ));
+}
+
+#[test]
+fn a_node_is_not_turned_into_or_out_of_a_function_by_an_editor() {
+    let scope = PermissionScope::new("content", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![raisin_models::permissions::Operation::Update],
+        )],
+        false,
+    );
+    let sub = vec!["raisin:Function".to_string()];
+    assert!(principal_type_change_refused(
+        &editor,
+        &scope,
+        "/x",
+        ("raisin:Folder", &[]),
+        ("raisin:Function", &[])
+    ));
+    assert!(principal_type_change_refused(
+        &editor,
+        &scope,
+        "/x",
+        ("acme:Tool", &sub),
+        ("raisin:Folder", &[])
+    ));
+    assert!(!principal_type_change_refused(
+        &alice(vec![], true),
+        &scope,
+        "/x",
+        ("raisin:Folder", &[]),
+        ("raisin:Function", &[])
+    ));
 }

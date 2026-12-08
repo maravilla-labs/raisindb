@@ -18,8 +18,8 @@ pub use fields::{
     PRINCIPAL_KEYS, SERVER_STAMPED_KEYS,
 };
 pub use function_guard::{
-    forbidden_privileged_code_fields, is_function_type, privileged_code_move_refused,
-    runs_privileged, FUNCTION_PRIVILEGE_KEYS, FUNCTION_TYPE,
+    code_restructure_refused, is_function_type, runs_privileged, FUNCTIONS_WORKSPACE,
+    FUNCTION_PRIVILEGE_KEYS, FUNCTION_TYPE,
 };
 
 use raisin_models::auth::AuthContext;
