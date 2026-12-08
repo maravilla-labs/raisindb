@@ -174,3 +174,26 @@ async fn a_tool_call_that_cannot_name_its_agent_is_refused() {
         .unwrap();
     assert!(ctx.is_system);
 }
+
+#[tokio::test]
+async fn a_tool_call_runs_only_a_function_of_the_functions_workspace() {
+    let (_dir, st) = storage().await;
+    let h = AIToolCallExecutionHandler::new(st);
+    let r = |ws: &str| {
+        HashMap::from([(
+            "function_ref".to_string(),
+            PropertyValue::Object(HashMap::from([
+                (
+                    "raisin:path".to_string(),
+                    PropertyValue::String("/lib/tool".into()),
+                ),
+                (
+                    "raisin:workspace".to_string(),
+                    PropertyValue::String(ws.into()),
+                ),
+            ])),
+        )])
+    };
+    assert!(h.resolve_function_ref(&r("functions")).is_ok());
+    assert!(h.resolve_function_ref(&r("content")).is_err());
+}

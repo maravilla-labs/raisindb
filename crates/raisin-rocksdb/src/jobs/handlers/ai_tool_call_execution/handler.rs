@@ -468,8 +468,23 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
         Ok(None)
     }
 
-    /// Resolve function_ref from tool call properties
-    fn resolve_function_ref(
+    /// Resolve function_ref from tool call properties. A function lives in the
+    /// functions workspace and nowhere else: a reference into another
+    /// workspace is refused (a node there is not a function this engine runs).
+    pub(super) fn resolve_function_ref(
+        &self,
+        properties: &std::collections::HashMap<String, PropertyValue>,
+    ) -> Result<(String, String)> {
+        let (ws, path) = self.function_ref_of(properties)?;
+        if ws != FUNCTIONS_WORKSPACE {
+            return Err(Error::PermissionDenied(format!(
+                "function_ref '{ws}:{path}' is not in the '{FUNCTIONS_WORKSPACE}' workspace"
+            )));
+        }
+        Ok((ws, path))
+    }
+
+    fn function_ref_of(
         &self,
         properties: &std::collections::HashMap<String, PropertyValue>,
     ) -> Result<(String, String)> {

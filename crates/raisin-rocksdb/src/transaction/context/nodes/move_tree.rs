@@ -84,7 +84,9 @@ pub async fn move_node_tree(
     // auth context nobody vouches for the caller: refused too (fail closed),
     // except for a content import, which moves what it installs as stored.
     if auth.is_some() || !tx.is_content_import() {
-        let judged = auth.unwrap_or_else(|| raisin_models::auth::AuthContext::for_user("").into());
+        let judged = auth
+            .clone()
+            .unwrap_or_else(|| raisin_models::auth::AuthContext::for_user("").into());
         let scope = raisin_models::permissions::PermissionScope::new(workspace, branch.as_str());
         // Each node judged as what it IS NOW: its stored membership set and
         // the one its type resolves to today (one resolution per type).
@@ -138,6 +140,28 @@ pub async fn move_node_tree(
                     )));
                 }
             }
+        }
+    }
+
+    // Nor is code moved into or out of a function that runs as the system
+    // (content import excepted, like above).
+    if auth.is_some() || !tx.is_content_import() {
+        for p in [old_root_path.as_str(), new_path] {
+            let f = super::function_code::privileged_function_above(
+                tx,
+                (&tenant_id, &repo_id, branch.as_str()),
+                workspace,
+                p,
+                auth.as_deref(),
+            )
+            .await?;
+            super::function_code::refuse_code_move(
+                auth.as_deref(),
+                workspace,
+                branch.as_str(),
+                f,
+                &format!("move '{old_root_path}'"),
+            )?;
         }
     }
 

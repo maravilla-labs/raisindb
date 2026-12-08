@@ -311,25 +311,18 @@ fn node_principal_keys(scope: &PermissionScope, node: &Node) -> &'static [&'stat
     principal_keys_of(scope, &node.node_type, &node.effective_supertypes())
 }
 
-/// The workspace agents and functions are configured in.
-const AGENTS_WORKSPACE: &str = "functions";
-
-/// Keys guarded in the agents workspace on a node of ANY type: whose rights
-/// a node's code or tools run with is not an editor's to set, also on a type
-/// the engine does not know to be an agent (a function's own
-/// `execution_context: system` elevates it).
-const AGENTS_WORKSPACE_KEYS: &[&str] = &["execution_context"];
-
 /// The keys only an explicit field grant covers on a write: the principal
-/// keys, or in the agents workspace at least [`AGENTS_WORKSPACE_KEYS`]. Unlike
-/// a principal, such a node still moves and copies like any other.
+/// keys, or a function's privilege keys (by type, in every workspace; see
+/// `function_guard`). `stored` is the node as stored, for an update. Unlike a
+/// principal, a function still moves and copies like any other node.
 fn guarded_keys(
     scope: &PermissionScope,
     node_type: &str,
     supertypes: &[String],
+    stored: Option<&Node>,
 ) -> &'static [&'static str] {
     match principal_keys_of(scope, node_type, supertypes) {
-        [] if scope.workspace == AGENTS_WORKSPACE => AGENTS_WORKSPACE_KEYS,
+        [] => super::function_guard::function_keys(node_type, supertypes, stored),
         keys => keys,
     }
 }
@@ -397,7 +390,7 @@ fn first_principal<'a>(
 }
 
 /// The unrestricted verdict, or `None` when the grants must be read.
-fn shortcut(
+pub(super) fn shortcut(
     auth: &AuthContext,
     scope: &PermissionScope,
     path: &str,
@@ -419,7 +412,11 @@ fn shortcut(
 /// The keys of `keys` that none of `grants` covers. A grant without a field
 /// list covers all of them, except the `principal` keys: one of those is
 /// covered only by a grant whose `fields` names it.
-fn uncovered(keys: &[String], grants: &[&Permission], principal: &[&str]) -> Vec<String> {
+pub(super) fn uncovered(
+    keys: &[String],
+    grants: &[&Permission],
+    principal: &[&str],
+) -> Vec<String> {
     keys.iter()
         .filter(|k| {
             if principal.contains(&k.as_str()) {
@@ -466,7 +463,12 @@ pub fn forbidden_update_fields(
     uncovered(
         keys,
         &grants,
-        guarded_keys(scope, &existing.node_type, &existing.effective_supertypes()),
+        guarded_keys(
+            scope,
+            &existing.node_type,
+            &existing.effective_supertypes(),
+            Some(existing),
+        ),
     )
 }
 
@@ -503,13 +505,18 @@ pub async fn forbidden_update_fields_async(
     uncovered(
         keys,
         &grants,
-        guarded_keys(scope, &existing.node_type, &existing.effective_supertypes()),
+        guarded_keys(
+            scope,
+            &existing.node_type,
+            &existing.effective_supertypes(),
+            Some(existing),
+        ),
     )
 }
 
 /// The create grants that admit a node of `node_type` at `path`, conditions
 /// evaluated on the candidate node (the rule of `can_create_at_path`).
-fn create_grants<'a>(
+pub(super) fn create_grants<'a>(
     path: &str,
     node_type: &str,
     perms: &'a [Permission],
@@ -570,7 +577,11 @@ pub fn forbidden_create_fields_for(
             None => true,
         })
         .collect();
-    uncovered(keys, &grants, guarded_keys(scope, node_type, supertypes))
+    uncovered(
+        keys,
+        &grants,
+        guarded_keys(scope, node_type, supertypes, None),
+    )
 }
 
 /// Async counterpart to [`forbidden_create_fields`].
@@ -617,5 +628,9 @@ pub async fn forbidden_create_fields_for_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants, guarded_keys(scope, node_type, supertypes))
+    uncovered(
+        keys,
+        &grants,
+        guarded_keys(scope, node_type, supertypes, None),
+    )
 }

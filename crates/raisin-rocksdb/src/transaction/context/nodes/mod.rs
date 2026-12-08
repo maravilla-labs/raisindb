@@ -13,6 +13,7 @@ pub(super) mod copy;
 pub(super) mod create;
 pub(super) mod deep;
 pub(super) mod delete;
+pub(crate) mod function_code;
 pub(super) mod list;
 pub(super) mod move_tree;
 mod move_view;

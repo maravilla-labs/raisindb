@@ -57,6 +57,21 @@ where
         .ok_or_else(|| {
             raisin_error::Error::NotFound(format!("Function not found: {}", function_path))
         })
+        .and_then(|node| {
+            // Only a function runs as one: another node at the path (an asset,
+            // a folder) carries no privileges an editor could not write.
+            if raisin_core::services::rls_filter::is_function_type(
+                &node.node_type,
+                &node.effective_supertypes(),
+            ) {
+                Ok(node)
+            } else {
+                Err(raisin_error::Error::PermissionDenied(format!(
+                    "'{}' is a {} node, not a function",
+                    function_path, node.node_type
+                )))
+            }
+        })
 }
 
 /// Find a function node by name or path.
@@ -1045,5 +1060,77 @@ import { log } from "../agent-shared/logger.js";
             .await
             .unwrap_err();
         assert!(err.to_string().contains("outside this tenant"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn only_a_function_node_is_loaded_as_a_function() {
+        use raisin_storage::{
+            BranchRepository, CreateNodeOptions, NodeRepository, RegistryRepository,
+            RepositoryManagementRepository, Storage, StorageScope,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let st = raisin_rocksdb::RocksDBStorage::new(dir.path()).unwrap();
+        st.registry()
+            .register_tenant("t", Default::default())
+            .await
+            .unwrap();
+        st.repository_management()
+            .create_repository(
+                "t",
+                "r",
+                raisin_context::RepositoryConfig {
+                    default_language: "en".into(),
+                    supported_languages: vec!["en".into()],
+                    locale_fallback_chains: Default::default(),
+                    default_branch: "main".into(),
+                    description: None,
+                    tags: Default::default(),
+                    localized_names: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        st.branches()
+            .create_branch("t", "r", "main", "system", None, None, false, false)
+            .await
+            .unwrap();
+        let mut asset = function_node(Some("javascript"));
+        asset.node_type = "raisin:Asset".into();
+        asset.properties.insert(
+            "execution_context".into(),
+            PropertyValue::String("system".into()),
+        );
+        let opts = CreateNodeOptions {
+            validate_schema: false,
+            validate_parent_allows_child: false,
+            validate_workspace_allows_type: false,
+            ..Default::default()
+        };
+        st.nodes()
+            .create(
+                StorageScope::new("t", "r", "main", "functions"),
+                asset,
+                opts.clone(),
+            )
+            .await
+            .unwrap();
+        let err = load_function_node(&st, "t", "r", "main", "functions", "/greet")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not a function"), "{err}");
+
+        let mut f = function_node(Some("javascript"));
+        f.id = "fn-2".into();
+        f.name = "real".into();
+        f.path = "/real".into();
+        st.nodes()
+            .create(StorageScope::new("t", "r", "main", "functions"), f, opts)
+            .await
+            .unwrap();
+        assert!(
+            load_function_node(&st, "t", "r", "main", "functions", "/real")
+                .await
+                .is_ok()
+        );
     }
 }

@@ -584,3 +584,141 @@ async fn a_node_whose_type_later_extends_an_agent_is_judged_as_one() {
     tx.put_node("ai", &title).await.unwrap();
     tx.commit().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_code_of_a_function_that_runs_as_the_system_is_an_administrator_s() {
+    let (_dir, st) = storage().await;
+    for name in ["raisin:Function", "raisin:Asset"] {
+        let nt: NodeType = serde_json::from_value(serde_json::json!({
+            "name": name, "strict": false, "allowed_children": ["*"]
+        }))
+        .unwrap();
+        st.node_types()
+            .upsert(
+                BranchScope::new(T, R, B),
+                nt,
+                CommitMetadata::system("seed"),
+            )
+            .await
+            .unwrap();
+    }
+    let mut w = Workspace::new("functions".to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(st.clone())
+        .put(T, R, w)
+        .await
+        .unwrap();
+    const F: &str = "functions";
+    let write = |auth: AuthContext, n: Node, create: bool| {
+        let st = st.clone();
+        async move {
+            let tx = begin(&st, auth).await?;
+            if create {
+                tx.add_node(F, &n).await?;
+            } else {
+                tx.put_node(F, &n).await?;
+            }
+            tx.commit().await
+        }
+    };
+    let sys = AuthContext::system();
+    for n in [
+        node("lib", "/lib", "raisin:Folder", &[]),
+        node(
+            "tool",
+            "/lib/tool",
+            "raisin:Function",
+            &[
+                ("execution_context", s("system")),
+                ("entry_file", s("index.js")),
+            ],
+        ),
+        node(
+            "tool-js",
+            "/lib/tool/index.js",
+            "raisin:Asset",
+            &[("code", s("ok"))],
+        ),
+        node(
+            "plain",
+            "/lib/plain",
+            "raisin:Function",
+            &[
+                ("execution_context", s("user")),
+                ("entry_file", s("index.js")),
+            ],
+        ),
+        node(
+            "plain-js",
+            "/lib/plain/index.js",
+            "raisin:Asset",
+            &[("code", s("ok"))],
+        ),
+        node("scratch", "/scratch", "raisin:Folder", &[]),
+        node(
+            "evil",
+            "/scratch/evil.js",
+            "raisin:Asset",
+            &[("code", s("evil"))],
+        ),
+    ] {
+        write(sys.clone(), n, true).await.unwrap();
+    }
+    let editor = alice_with(
+        false,
+        vec![Permission::new(
+            "**",
+            vec![Operation::Create, Operation::Read, Operation::Update],
+        )],
+    );
+    let get = |p: &'static str| {
+        let st = st.clone();
+        async move {
+            st.nodes()
+                .get_by_path(StorageScope::new(T, R, B, F), p, None)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+
+    // The system function's code: not edited, added to, moved or copied into.
+    let mut js = get("/lib/tool/index.js").await;
+    js.properties.insert("code".into(), s("evil"));
+    assert!(denied(write(editor.clone(), js, false).await));
+    let extra = node(
+        "extra",
+        "/lib/tool/extra.js",
+        "raisin:Asset",
+        &[("code", s("evil"))],
+    );
+    assert!(denied(write(editor.clone(), extra, true).await));
+    let tx = begin(&st, editor.clone()).await.unwrap();
+    assert!(denied(
+        tx.move_node_tree(F, "evil", "/lib/tool/evil.js").await
+    ));
+    let tx = begin(&st, editor.clone()).await.unwrap();
+    assert!(denied(
+        tx.copy_node_tree(F, "/scratch/evil.js", "/lib/tool", Some("evil.js"), "alice")
+            .await
+    ));
+    // Nor its entry file pointed elsewhere, nor a function made privileged.
+    let mut tool = get("/lib/tool").await;
+    tool.properties
+        .insert("entry_file".into(), s("../../scratch/evil.js"));
+    assert!(denied(write(editor.clone(), tool, false).await));
+    let mut plain = get("/lib/plain").await;
+    plain
+        .properties
+        .insert("execution_context".into(), s("system"));
+    assert!(denied(write(editor.clone(), plain, false).await));
+
+    // A function that runs with its caller's rights keeps an editor's code.
+    let mut pjs = get("/lib/plain/index.js").await;
+    pjs.properties.insert("code".into(), s("better"));
+    write(editor.clone(), pjs, false).await.unwrap();
+    // And an administrator edits the system function's code.
+    let mut js = get("/lib/tool/index.js").await;
+    js.properties.insert("code".into(), s("fixed"));
+    write(alice(true), js, false).await.unwrap();
+}

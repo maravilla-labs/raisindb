@@ -6,6 +6,7 @@
 
 pub(crate) mod context;
 mod fields;
+mod function_guard;
 mod matching;
 
 pub use fields::{
@@ -15,6 +16,10 @@ pub use fields::{
     principal_keys, principal_keys_of, principal_move_refused, principal_type_change_refused,
     property_path_write_keys, representation_only_keys, same_value, set_property_keys, AGENT_TYPES,
     PRINCIPAL_KEYS, SERVER_STAMPED_KEYS,
+};
+pub use function_guard::{
+    forbidden_privileged_code_fields, is_function_type, privileged_code_move_refused,
+    runs_privileged, FUNCTION_PRIVILEGE_KEYS, FUNCTION_TYPE,
 };
 
 use raisin_models::auth::AuthContext;

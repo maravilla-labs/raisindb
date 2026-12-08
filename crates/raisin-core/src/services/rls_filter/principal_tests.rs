@@ -423,8 +423,7 @@ fn a_subtype_of_an_agent_is_guarded_like_one() {
 }
 
 #[test]
-fn execution_context_is_guarded_on_any_node_in_the_agents_workspace() {
-    let functions = PermissionScope::new("functions", "main");
+fn a_function_s_privileges_are_guarded_by_type_in_every_workspace() {
     let editor = alice(
         vec![Permission::new(
             "**",
@@ -435,19 +434,147 @@ fn execution_context_is_guarded_on_any_node_in_the_agents_workspace() {
         )],
         false,
     );
+    let privileges = keys(&[
+        "execution_context",
+        "requiresAdmin",
+        "network_policy",
+        "secret_policy",
+        "identity_policy",
+        "email_policy",
+        "resource_limits",
+        "mcp_proxy",
+    ]);
+    for ws in ["functions", "content"] {
+        let scope = PermissionScope::new(ws, "main");
+        let mut f = own_user_node();
+        f.node_type = "raisin:Function".to_string();
+        f.path = "/lib/tool".to_string();
+        f.workspace = Some(ws.to_string());
+        assert_eq!(
+            forbidden_update_fields(&f, &privileges, &editor, &scope),
+            privileges
+        );
+        assert_eq!(
+            forbidden_create_fields("/lib/x", "raisin:Function", &privileges, &editor, &scope),
+            privileges
+        );
+        // A subtype is a function.
+        let sub = vec!["raisin:Function".to_string()];
+        assert_eq!(
+            forbidden_create_fields_for("/lib/x", "acme:Tool", &sub, &privileges, &editor, &scope),
+            privileges
+        );
+        // Its code selection is the editor's while it runs with the caller's rights...
+        let code = keys(&["entry_file", "language", "title"]);
+        assert!(forbidden_update_fields(&f, &code, &editor, &scope).is_empty());
+        // ...and not once it runs as the system or may escalate.
+        f.properties.insert("execution_context".into(), s("system"));
+        assert_eq!(
+            forbidden_update_fields(&f, &code, &editor, &scope),
+            keys(&["entry_file", "language"])
+        );
+        f.properties.insert("execution_context".into(), s("user"));
+        f.properties
+            .insert("requiresAdmin".into(), PropertyValue::Boolean(true));
+        assert_eq!(
+            forbidden_update_fields(&f, &code, &editor, &scope),
+            keys(&["entry_file", "language"])
+        );
+        // It still moves; another type's `execution_context` is ordinary.
+        assert!(principal_move_refused(&editor, &scope, [&f]).is_none());
+        f.node_type = "raisin:Folder".to_string();
+        assert!(forbidden_update_fields(&f, &privileges, &editor, &scope).is_empty());
+    }
+    // An explicit field grant and an administrator still set them.
+    let named = alice(
+        vec![
+            Permission::new("**", vec![raisin_models::permissions::Operation::Update])
+                .with_fields(vec!["execution_context".to_string()]),
+        ],
+        false,
+    );
+    let scope = PermissionScope::new("functions", "main");
     let mut f = own_user_node();
     f.node_type = "raisin:Function".to_string();
     f.path = "/lib/tool".to_string();
-    f.workspace = Some("functions".to_string());
-    let k = keys(&["execution_context"]);
-    assert_eq!(forbidden_update_fields(&f, &k, &editor, &functions), k);
+    assert!(forbidden_update_fields(&f, &keys(&["execution_context"]), &named, &scope).is_empty());
+    assert!(forbidden_update_fields(&f, &privileges, &alice(vec![], true), &scope).is_empty());
+}
+
+#[test]
+fn the_code_of_a_privileged_function_needs_an_explicit_grant() {
+    let scope = PermissionScope::new("functions", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![
+                raisin_models::permissions::Operation::Create,
+                raisin_models::permissions::Operation::Update,
+            ],
+        )],
+        false,
+    );
+    let k = keys(&["file", "title"]);
+    let mut asset = own_user_node();
+    asset.node_type = "raisin:Asset".to_string();
+    asset.path = "/lib/tool/index.js".to_string();
     assert_eq!(
-        forbidden_create_fields("/lib/x", "raisin:Function", &k, &editor, &functions),
+        forbidden_privileged_code_fields(
+            "/lib/tool/index.js",
+            "raisin:Asset",
+            Some(&asset),
+            &k,
+            &editor,
+            &scope
+        ),
         k
     );
-    assert!(forbidden_update_fields(&f, &keys(&["code"]), &editor, &functions).is_empty());
-    // Still an ordinary node: it moves, and elsewhere the key is ordinary.
-    assert!(principal_move_refused(&editor, &functions, [&f]).is_none());
-    let content = PermissionScope::new("content", "main");
-    assert!(forbidden_update_fields(&f, &k, &editor, &content).is_empty());
+    assert_eq!(
+        forbidden_privileged_code_fields(
+            "/lib/tool/evil.js",
+            "raisin:Asset",
+            None,
+            &k,
+            &editor,
+            &scope
+        ),
+        k
+    );
+    assert!(privileged_code_move_refused(
+        &editor,
+        &scope,
+        "/lib/tool/index.js"
+    ));
+    let admin = alice(vec![], true);
+    assert!(forbidden_privileged_code_fields(
+        "/lib/tool/index.js",
+        "raisin:Asset",
+        Some(&asset),
+        &k,
+        &admin,
+        &scope
+    )
+    .is_empty());
+    assert!(!privileged_code_move_refused(
+        &admin,
+        &scope,
+        "/lib/tool/index.js"
+    ));
+    let named = alice(
+        vec![Permission::new(
+            "/lib/tool/**",
+            vec![raisin_models::permissions::Operation::Update],
+        )
+        .with_fields(vec!["file".to_string(), "title".to_string()])],
+        false,
+    );
+    assert!(forbidden_privileged_code_fields(
+        "/lib/tool/index.js",
+        "raisin:Asset",
+        Some(&asset),
+        &k,
+        &named,
+        &scope
+    )
+    .is_empty());
 }
