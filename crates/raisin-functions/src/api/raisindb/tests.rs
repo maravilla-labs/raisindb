@@ -1169,3 +1169,50 @@ mod flow_context {
         assert!(out.get("flow").is_none(), "{out}");
     }
 }
+
+/// `raisin.admin.*` reads as the system only for a function that declares
+/// `requiresAdmin`, and only for reads.
+#[tokio::test]
+async fn admin_reads_escalate_only_when_declared() {
+    fn api(escalation: bool) -> RaisinFunctionApi {
+        let who = |name: &'static str| -> Option<crate::api::SqlQueryCallback> {
+            Some(std::sync::Arc::new(move |_, _| {
+                Box::pin(async move { Ok(serde_json::json!(name)) })
+            }))
+        };
+        let callbacks = RaisinFunctionApiCallbacks {
+            sql_query: who("caller"),
+            system_sql_query: who("system"),
+            ..Default::default()
+        };
+        let ctx = ExecutionContext::new("tenant1", "repo1", "main", "test-user")
+            .with_admin_escalation(escalation);
+        RaisinFunctionApi::new(ctx, NetworkPolicy::default(), callbacks)
+    }
+    let select = "  select 1 FROM ws";
+    assert_eq!(
+        api(true)
+            .impl_admin_sql_query(select, vec![])
+            .await
+            .unwrap(),
+        "system"
+    );
+    assert_eq!(
+        api(false)
+            .impl_admin_sql_query(select, vec![])
+            .await
+            .unwrap(),
+        "caller"
+    );
+    // an ordinary query never escalates, and neither does a write sent as one
+    assert_eq!(
+        api(true).impl_sql_query(select, vec![]).await.unwrap(),
+        "caller"
+    );
+    for write in ["DELETE FROM ws", "SELECT 1; DELETE FROM ws"] {
+        assert_eq!(
+            api(true).impl_admin_sql_query(write, vec![]).await.unwrap(),
+            "caller"
+        );
+    }
+}

@@ -83,6 +83,15 @@ where
         auth_context.clone(),
     ));
 
+    // No auth context is the system: what an escalated (`requiresAdmin`) read uses.
+    let system_ctx = Arc::new(query_context::QueryContext::new(
+        deps.clone(),
+        tenant_id.clone(),
+        repo_id.clone(),
+        branch.clone(),
+        None,
+    ));
+
     // Create transaction store for this execution context (typed with storage)
     let tx_store = Arc::new(transaction::TransactionStore::new());
 
@@ -109,6 +118,17 @@ where
                 None,
             ),
         ))),
+        system_node_get: Some(nodes::create_node_get(system_ctx.clone())),
+        system_node_get_by_id: Some(nodes::create_node_get_by_id(system_ctx.clone())),
+        system_node_query: Some(nodes::create_node_query(system_ctx.clone())),
+        system_node_get_children: Some(nodes::create_node_get_children(system_ctx.clone())),
+        system_sql_query: Some(sql::create_sql_query(
+            deps.clone(),
+            tenant_id.clone(),
+            repo_id.clone(),
+            branch.clone(),
+            None,
+        )),
         node_update: Some(nodes::create_node_update(query_ctx.clone())),
         node_delete: Some(nodes::create_node_delete(query_ctx.clone())),
         node_update_property: Some(nodes::create_node_update_property(query_ctx.clone())),
