@@ -514,3 +514,73 @@ async fn a_subtype_of_an_ai_agent_is_guarded_like_one() {
         .insert("execution_context".into(), s("system"));
     assert!(denied(write(editor.clone(), ctx, false).await));
 }
+
+#[tokio::test]
+async fn a_node_whose_type_later_extends_an_agent_is_judged_as_one() {
+    let (_dir, st) = storage().await;
+    let upsert = |nt: serde_json::Value| {
+        let st = st.clone();
+        async move {
+            let nt: NodeType = serde_json::from_value(nt).unwrap();
+            st.node_types()
+                .upsert(
+                    BranchScope::new(T, R, B),
+                    nt,
+                    CommitMetadata::system("seed"),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    upsert(
+        serde_json::json!({"name": "raisin:AIAgent", "strict": false, "allowed_children": ["*"]}),
+    )
+    .await;
+    upsert(serde_json::json!({"name": "acme:Late", "strict": false, "allowed_children": ["*"]}))
+        .await;
+    let mut w = Workspace::new("ai".to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(st.clone())
+        .put(T, R, w)
+        .await
+        .unwrap();
+
+    let editor = alice_with(
+        false,
+        vec![Permission::new(
+            "**",
+            vec![Operation::Create, Operation::Read, Operation::Update],
+        )],
+    );
+    let late = node("late", "/late", "acme:Late", &[("title", s("t"))]);
+    let tx = begin(&st, AuthContext::system()).await.unwrap();
+    tx.add_node("ai", &late).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // The type is redefined to extend an agent; the stored node's membership
+    // set still says nothing.
+    upsert(
+        serde_json::json!({"name": "acme:Late", "extends": "raisin:AIAgent",
+                              "strict": false, "allowed_children": ["*"]}),
+    )
+    .await;
+
+    let mut escalate = late.clone();
+    escalate.properties.insert("roles".into(), list(&["admin"]));
+    let tx = begin(&st, editor.clone()).await.unwrap();
+    let r = tx.put_node("ai", &escalate).await;
+    assert!(
+        denied(r),
+        "a node of a type that now extends an agent is an agent"
+    );
+
+    let tx = begin(&st, editor.clone()).await.unwrap();
+    assert!(denied(tx.move_node_tree("ai", "late", "/moved").await));
+
+    // Its ordinary fields stay the editor's.
+    let mut title = late.clone();
+    title.properties.insert("title".into(), s("new"));
+    let tx = begin(&st, editor).await.unwrap();
+    tx.put_node("ai", &title).await.unwrap();
+    tx.commit().await.unwrap();
+}

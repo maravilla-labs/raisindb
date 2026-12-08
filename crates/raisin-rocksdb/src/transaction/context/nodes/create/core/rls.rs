@@ -275,16 +275,16 @@ pub async fn check_put_permission(
                 // A node may not be turned into a user, group or role (or back)
                 // by anyone but the system or a system administrator: the type
                 // change sets or drops every principal key at once.
-                let new_supertypes = if existing.node_type == node.node_type {
-                    Vec::new()
-                } else {
-                    membership(tx, workspace, &node.node_type, &auth).await
-                };
+                // Judged as what the node IS NOW: its stored membership set and
+                // the one its type resolves to today (a type redefined to extend a
+                // principal type, or a node stored before membership was stamped).
+                let judged = with_current_membership(tx, workspace, existing, &auth).await;
+                let new_supertypes = membership(tx, workspace, &node.node_type, &auth).await;
                 if rls_filter::principal_type_change_refused(
                     &auth,
                     &scope,
                     &existing.path,
-                    (&existing.node_type, &existing.effective_supertypes()),
+                    (&existing.node_type, &judged.effective_supertypes()),
                     (&node.node_type, &new_supertypes),
                 ) {
                     return Err(raisin_error::Error::PermissionDenied(format!(
@@ -296,7 +296,7 @@ pub async fn check_put_permission(
                 // another path is how a transaction moves a node).
                 if existing.path != node.path {
                     if let Some(p) =
-                        rls_filter::principal_move_refused(&auth, &scope, std::iter::once(existing))
+                        rls_filter::principal_move_refused(&auth, &scope, std::iter::once(&judged))
                     {
                         return Err(raisin_error::Error::PermissionDenied(format!(
                             "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
@@ -309,7 +309,7 @@ pub async fn check_put_permission(
                     rls_filter::changed_property_keys(&existing.properties, &node.properties);
                 let refused = if use_graph {
                     rls_filter::forbidden_update_fields_async(
-                        existing,
+                        &judged,
                         &keys,
                         &auth,
                         &scope,
@@ -317,7 +317,7 @@ pub async fn check_put_permission(
                     )
                     .await
                 } else {
-                    rls_filter::forbidden_update_fields(existing, &keys, &auth, &scope)
+                    rls_filter::forbidden_update_fields(&judged, &keys, &auth, &scope)
                 };
                 refuse_fields("update", &existing.path, &refused)?;
                 // A key judged unchanged only because it is the stored value in another
@@ -329,7 +329,7 @@ pub async fn check_put_permission(
                 if !echoed.is_empty() {
                     let locked = if use_graph {
                         rls_filter::forbidden_update_fields_async(
-                            existing,
+                            &judged,
                             &echoed,
                             &auth,
                             &scope,
@@ -337,7 +337,7 @@ pub async fn check_put_permission(
                         )
                         .await
                     } else {
-                        rls_filter::forbidden_update_fields(existing, &echoed, &auth, &scope)
+                        rls_filter::forbidden_update_fields(&judged, &echoed, &auth, &scope)
                     };
                     rls_filter::keep_stored_values(
                         &existing.properties,
@@ -398,4 +398,34 @@ async fn membership(
         Ok(()) => probe.effective_supertypes(),
         Err(_) => Vec::new(),
     }
+}
+
+/// `existing` with the union of its stored membership set and the one its
+/// type resolves to now, for judging a write (never stored). The system is
+/// judged by nothing, so it gets the node as stored.
+async fn with_current_membership(
+    tx: &RocksDBTransaction,
+    workspace: &str,
+    existing: &Node,
+    auth: &raisin_models::auth::AuthContext,
+) -> Node {
+    let mut judged = existing.clone();
+    if auth.is_system {
+        return judged;
+    }
+    let mut all = existing.effective_supertypes();
+    for t in membership(tx, workspace, &existing.node_type, auth).await {
+        if !all.contains(&t) {
+            all.push(t);
+        }
+    }
+    judged.properties.insert(
+        raisin_models::nodes::RESERVED_SUPERTYPES_KEY.to_string(),
+        raisin_models::nodes::properties::PropertyValue::Array(
+            all.into_iter()
+                .map(raisin_models::nodes::properties::PropertyValue::String)
+                .collect(),
+        ),
+    );
+    judged
 }

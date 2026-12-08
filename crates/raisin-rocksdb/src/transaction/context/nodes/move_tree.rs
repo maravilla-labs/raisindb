@@ -86,14 +86,58 @@ pub async fn move_node_tree(
     if auth.is_some() || !tx.is_content_import() {
         let judged = auth.unwrap_or_else(|| raisin_models::auth::AuthContext::for_user("").into());
         let scope = raisin_models::permissions::PermissionScope::new(workspace, branch.as_str());
-        if let Some(p) = raisin_core::services::rls_filter::principal_move_refused(
-            &judged,
-            &scope,
-            std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)),
-        ) {
-            return Err(raisin_error::Error::PermissionDenied(format!(
-                "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
-            )));
+        // Each node judged as what it IS NOW: its stored membership set and
+        // the one its type resolves to today (one resolution per type).
+        if !judged.is_system {
+            let mut by_type: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for n in std::iter::once(&source_node).chain(descendants.iter().map(|d| &d.node)) {
+                if !by_type.contains_key(&n.node_type) {
+                    let mut probe = raisin_models::nodes::Node {
+                        node_type: n.node_type.clone(),
+                        ..Default::default()
+                    };
+                    let resolved = match tx
+                        .create_validator()
+                        .stamp_effective_types(workspace, &mut probe)
+                        .await
+                    {
+                        Ok(()) => probe.effective_supertypes(),
+                        Err(_) => Vec::new(),
+                    };
+                    by_type.insert(n.node_type.clone(), resolved);
+                }
+                let mut all = n.effective_supertypes();
+                for t in &by_type[&n.node_type] {
+                    if !all.contains(t) {
+                        all.push(t.clone());
+                    }
+                }
+                // Only what the verdict reads: path, type, membership.
+                let judged_node = raisin_models::nodes::Node {
+                    path: n.path.clone(),
+                    node_type: n.node_type.clone(),
+                    properties: std::iter::once((
+                        raisin_models::nodes::RESERVED_SUPERTYPES_KEY.to_string(),
+                        raisin_models::nodes::properties::PropertyValue::Array(
+                            all.into_iter()
+                                .map(raisin_models::nodes::properties::PropertyValue::String)
+                                .collect(),
+                        ),
+                    ))
+                    .collect(),
+                    ..Default::default()
+                };
+                if let Some(p) = raisin_core::services::rls_filter::principal_move_refused(
+                    &judged,
+                    &scope,
+                    std::iter::once(&judged_node),
+                ) {
+                    return Err(raisin_error::Error::PermissionDenied(format!(
+                        "Cannot move or rename '{p}': a user, group or role moves only for an administrator"
+                    )));
+                }
+            }
         }
     }
 
