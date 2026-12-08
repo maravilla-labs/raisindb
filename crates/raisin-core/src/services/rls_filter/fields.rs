@@ -311,6 +311,29 @@ fn node_principal_keys(scope: &PermissionScope, node: &Node) -> &'static [&'stat
     principal_keys_of(scope, &node.node_type, &node.effective_supertypes())
 }
 
+/// The workspace agents and functions are configured in.
+const AGENTS_WORKSPACE: &str = "functions";
+
+/// Keys guarded in the agents workspace on a node of ANY type: whose rights
+/// a node's code or tools run with is not an editor's to set, also on a type
+/// the engine does not know to be an agent (a function's own
+/// `execution_context: system` elevates it).
+const AGENTS_WORKSPACE_KEYS: &[&str] = &["execution_context"];
+
+/// The keys only an explicit field grant covers on a write: the principal
+/// keys, or in the agents workspace at least [`AGENTS_WORKSPACE_KEYS`]. Unlike
+/// a principal, such a node still moves and copies like any other.
+fn guarded_keys(
+    scope: &PermissionScope,
+    node_type: &str,
+    supertypes: &[String],
+) -> &'static [&'static str] {
+    match principal_keys_of(scope, node_type, supertypes) {
+        [] if scope.workspace == AGENTS_WORKSPACE => AGENTS_WORKSPACE_KEYS,
+        keys => keys,
+    }
+}
+
 /// Whether a write that changes a node's type from `old_type` to `new_type`
 /// turns a node into a principal or a principal into something else, by a
 /// caller who is neither the system nor a system administrator. Such a change
@@ -440,7 +463,11 @@ pub fn forbidden_update_fields(
                 None => true,
             })
             .collect();
-    uncovered(keys, &grants, node_principal_keys(scope, existing))
+    uncovered(
+        keys,
+        &grants,
+        guarded_keys(scope, &existing.node_type, &existing.effective_supertypes()),
+    )
 }
 
 /// Async counterpart to [`forbidden_update_fields`] (graph `RELATES`
@@ -473,7 +500,11 @@ pub async fn forbidden_update_fields_async(
             grants.push(p);
         }
     }
-    uncovered(keys, &grants, node_principal_keys(scope, existing))
+    uncovered(
+        keys,
+        &grants,
+        guarded_keys(scope, &existing.node_type, &existing.effective_supertypes()),
+    )
 }
 
 /// The create grants that admit a node of `node_type` at `path`, conditions
@@ -539,11 +570,7 @@ pub fn forbidden_create_fields_for(
             None => true,
         })
         .collect();
-    uncovered(
-        keys,
-        &grants,
-        principal_keys_of(scope, node_type, supertypes),
-    )
+    uncovered(keys, &grants, guarded_keys(scope, node_type, supertypes))
 }
 
 /// Async counterpart to [`forbidden_create_fields`].
@@ -590,9 +617,5 @@ pub async fn forbidden_create_fields_for_async(
             grants.push(p);
         }
     }
-    uncovered(
-        keys,
-        &grants,
-        principal_keys_of(scope, node_type, supertypes),
-    )
+    uncovered(keys, &grants, guarded_keys(scope, node_type, supertypes))
 }

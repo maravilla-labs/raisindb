@@ -421,3 +421,33 @@ fn a_subtype_of_an_agent_is_guarded_like_one() {
     assert!(!is_agent(&helper));
     assert!(forbidden_update_fields(&helper, &keys(&["roles"]), &editor, &functions).is_empty());
 }
+
+#[test]
+fn execution_context_is_guarded_on_any_node_in_the_agents_workspace() {
+    let functions = PermissionScope::new("functions", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![
+                raisin_models::permissions::Operation::Create,
+                raisin_models::permissions::Operation::Update,
+            ],
+        )],
+        false,
+    );
+    let mut f = own_user_node();
+    f.node_type = "raisin:Function".to_string();
+    f.path = "/lib/tool".to_string();
+    f.workspace = Some("functions".to_string());
+    let k = keys(&["execution_context"]);
+    assert_eq!(forbidden_update_fields(&f, &k, &editor, &functions), k);
+    assert_eq!(
+        forbidden_create_fields("/lib/x", "raisin:Function", &k, &editor, &functions),
+        k
+    );
+    assert!(forbidden_update_fields(&f, &keys(&["code"]), &editor, &functions).is_empty());
+    // Still an ordinary node: it moves, and elsewhere the key is ordinary.
+    assert!(principal_move_refused(&editor, &functions, [&f]).is_none());
+    let content = PermissionScope::new("content", "main");
+    assert!(forbidden_update_fields(&f, &k, &editor, &content).is_empty());
+}

@@ -26,6 +26,8 @@
 
 mod aggregator;
 mod auth_context;
+#[cfg(test)]
+mod auth_context_tests;
 mod execution;
 mod handler;
 mod types;

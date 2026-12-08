@@ -30,13 +30,17 @@ use super::AIToolCallExecutionHandler;
 /// agent must be named — otherwise the write is attributable to nothing at all.
 /// It grants nothing (see `AuthContext::agent`), so adding it cannot widen the
 /// permissions of any of the branches below.
-fn system_initiated_by(marker: Option<String>) -> Option<AuthContext> {
+fn system_initiated_by(marker: Option<String>) -> AuthContext {
     let ctx = AuthContext::system();
-    Some(match marker {
+    match marker {
         Some(marker) => ctx.with_agent(marker),
         None => ctx,
-    })
+    }
 }
+
+/// Why a tool call is refused: it does not run at all (a function given no
+/// auth context would run without row-level security).
+pub(super) type Refusal = String;
 
 impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
     /// Resolve the auth context for a tool call based on the agent's execution_context setting
@@ -45,9 +49,14 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
     /// 1. Navigates from tool call path up to the conversation
     /// 2. Loads the conversation to get the agent_ref
     /// 3. Loads the agent to get execution_context setting
-    /// 4. Returns appropriate auth context:
-    ///    - "system": Returns None (system context, bypasses RLS)
-    ///    - "user" (default): Returns system context for now (TODO: implement user context)
+    /// 4. Returns the context the tool runs under:
+    ///    - "system": the system (bypasses RLS)
+    ///    - "agent": the agent's own roles and groups
+    ///    - "user", missing or unknown: the conversation owner's rights
+    ///
+    /// Anything that cannot be resolved (no conversation, no agent, a node
+    /// that is not an agent, no owner) is a [`Refusal`]: the tool does not
+    /// run. Never the system by default.
     ///
     /// Whatever it returns carries an `agent` marker naming the agent that is
     /// running (`agent:<agent-node-path>`), composed with `origin` when this run
@@ -65,18 +74,17 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
         workspace: &str,
         tool_call_path: &str,
         origin: Option<&str>,
-    ) -> Option<AuthContext> {
-        // Before the agent is identified the origin is all the provenance there
-        // is; recording it alone still beats an anonymous write.
-        let origin_only = || origin.map(|o| o.to_string());
+    ) -> Result<AuthContext, Refusal> {
         // Navigate up to conversation: tool-call -> assistant-msg -> conversation
         let path_parts: Vec<&str> = tool_call_path.split('/').collect();
         if path_parts.len() < 4 {
             tracing::warn!(
                 tool_call_path = %tool_call_path,
-                "Cannot resolve auth context: tool call path too short - using system context"
+                "Cannot resolve auth context: tool call path too short; refusing the tool call"
             );
-            return system_initiated_by(origin_only());
+            return Err(format!(
+                "tool call path '{tool_call_path}' names no conversation"
+            ));
         }
 
         // Go up 2 levels to get conversation path
@@ -97,17 +105,19 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
             Ok(None) => {
                 tracing::warn!(
                     conversation_path = %conversation_path,
-                    "Conversation not found, using system context"
+                    "Conversation not found; refusing the tool call"
                 );
-                return system_initiated_by(origin_only());
+                return Err(format!("conversation '{conversation_path}' not found"));
             }
             Err(e) => {
                 tracing::warn!(
                     conversation_path = %conversation_path,
                     error = %e,
-                    "Failed to load conversation, using system context"
+                    "Failed to load conversation; refusing the tool call"
                 );
-                return system_initiated_by(origin_only());
+                return Err(format!(
+                    "conversation '{conversation_path}' could not be read"
+                ));
             }
         };
 
@@ -115,7 +125,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
         let (agent_workspace, agent_path) =
             match self.extract_agent_ref(&conversation_path, &conversation.properties) {
                 Some(result) => result,
-                None => return system_initiated_by(origin_only()),
+                None => return Err(format!("conversation '{conversation_path}' names no agent")),
             };
 
         // The agent is identified from here on, so every remaining exit records
@@ -142,7 +152,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                     agent_path = %agent_path,
                     "Agent not found; refusing the tool call"
                 );
-                return None;
+                return Err(format!("agent '{agent_path}' not found"));
             }
             Err(e) => {
                 tracing::warn!(
@@ -150,7 +160,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                     error = %e,
                     "Failed to load agent; refusing the tool call"
                 );
-                return None;
+                return Err(format!("agent '{agent_path}' could not be read"));
             }
         };
         // Only an agent node runs as an agent.
@@ -160,7 +170,10 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                 node_type = %agent.node_type,
                 "The node at the agent path is not an agent; refusing the tool call"
             );
-            return None;
+            return Err(format!(
+                "'{agent_path}' is a {} node, not an agent",
+                agent.node_type
+            ));
         }
 
         // Get execution_context from agent properties (default: "user")
@@ -199,10 +212,10 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                 )
                 .await
                 {
-                    // Not configured for its own rights, or granted nothing:
-                    // the previous behaviour, which the helper logs.
-                    Ok(None) => system_initiated_by(Some(agent_marker)),
-                    Ok(context) => context,
+                    Ok(Some(context)) => Ok(context),
+                    // Only an agent that says "system" resolves to no context
+                    // of its own; this one said "agent".
+                    Ok(None) => Err(format!("agent '{agent_path}' resolved to no rights")),
                     Err(error) => {
                         // FAIL CLOSED. An agent whose rights cannot be resolved
                         // must not silently inherit system privileges — that is
@@ -212,7 +225,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                             error = %error,
                             "Failed to resolve the agent's permissions; refusing the tool call"
                         );
-                        None
+                        Err(error)
                     }
                 }
             }
@@ -224,7 +237,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                     agent_path = %agent_path,
                     "Using system context for function execution (agent configured for system)"
                 );
-                system_initiated_by(Some(agent_marker))
+                Ok(system_initiated_by(Some(agent_marker)))
             }
             _ => {
                 // User context: resolve the conversation's owning human and run
@@ -252,7 +265,10 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                         "Conversation has no resolvable owner; refusing the tool call \
                          (user context requires a real conversation owner)"
                     );
-                    return None;
+                    return Err(format!(
+                        "conversation '{conversation_path}' has no owner for agent \
+                         '{agent_path}' to act for"
+                    ));
                 };
 
                 // `created_by`/`owner_id` are `AuthContext::actor_id()` — the
@@ -270,11 +286,9 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                             user_id = %owner_id,
                             "Resolved conversation owner's permissions for user execution_context"
                         );
-                        Some(
-                            AuthContext::for_user(&owner_id)
-                                .with_permissions(resolved)
-                                .with_agent(agent_marker),
-                        )
+                        Ok(AuthContext::for_user(&owner_id)
+                            .with_permissions(resolved)
+                            .with_agent(agent_marker))
                     }
                     Ok(None) => {
                         tracing::warn!(
@@ -283,7 +297,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                             "Conversation owner is not a resolvable raisin:User; \
                              refusing the tool call"
                         );
-                        None
+                        Err(format!("conversation owner '{owner_id}' is not a user"))
                     }
                     Err(error) => {
                         // FAIL CLOSED, matching the "agent" branch above: a
@@ -295,7 +309,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                             "Failed to resolve the conversation owner's permissions; \
                              refusing the tool call"
                         );
-                        None
+                        Err(error.to_string())
                     }
                 }
             }
@@ -334,7 +348,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
                     None => {
                         tracing::warn!(
                             conversation_path = %conversation_path,
-                            "agent_ref missing raisin:path, using system context"
+                            "agent_ref missing raisin:path; refusing the tool call"
                         );
                         None
                     }
@@ -343,7 +357,7 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
             _ => {
                 tracing::warn!(
                     conversation_path = %conversation_path,
-                    "No agent_ref in conversation, using system context"
+                    "No agent_ref in conversation; refusing the tool call"
                 );
                 None
             }

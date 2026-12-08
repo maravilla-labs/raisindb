@@ -314,7 +314,8 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
             )
             .await;
 
-        // 3. Execute the function inline
+        // 3. Execute the function inline (a refused tool call does not run;
+        // its failure is recorded like any other).
         let start_time = std::time::Instant::now();
         let execution_id = nanoid::nanoid!();
 
@@ -322,22 +323,28 @@ impl<S: Storage + 'static> AIToolCallExecutionHandler<S> {
             tool_call_path = %tool_call_path,
             function_path = %function_path,
             execution_id = %execution_id,
-            auth_context_type = if auth_context.is_some() { "user" } else { "system" },
+            auth_context_refused = auth_context.is_err(),
             "Starting function execution for tool call"
         );
 
-        let result = self
-            .execute_function(
-                &function_path,
-                &execution_id,
-                arguments,
-                &context.tenant_id,
-                &context.repo_id,
-                &context.branch,
-                &function_workspace,
-                auth_context,
-            )
-            .await;
+        let result = match auth_context {
+            Ok(auth) => {
+                self.execute_function(
+                    &function_path,
+                    &execution_id,
+                    arguments,
+                    &context.tenant_id,
+                    &context.repo_id,
+                    &context.branch,
+                    &function_workspace,
+                    Some(auth),
+                )
+                .await
+            }
+            Err(refusal) => Err(Error::PermissionDenied(format!(
+                "tool call refused: {refusal}"
+            ))),
+        };
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
         let (tool_call_id, function_name) =
