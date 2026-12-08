@@ -212,12 +212,37 @@ pub const PRINCIPAL_KEYS: &[(&str, &[&str])] = &[
     ),
     ("raisin:Group", &["group_id", "roles"]),
     ("raisin:Role", &["role_id", "inherits", "permissions"]),
+    // An agent is a principal too (`agent_auth`): its `roles` / `groups` are
+    // what it runs under (`execution_context: "agent"`), `anonymous` holds the
+    // roles its tools get for a visitor, and `execution_context` says whether
+    // its tools run as the system. It extends raisin:User, so the user keys
+    // come with it.
+    (
+        "raisin:Agent",
+        &[
+            "user_id",
+            "email",
+            "status",
+            "can_login",
+            "birth_date",
+            "groups",
+            "roles",
+            "anonymous",
+            "execution_context",
+        ],
+    ),
 ];
 
+/// Principal types whose keys are protected in EVERY workspace: an agent is
+/// resolved from whatever workspace it is configured in, not only from
+/// `raisin:access_control`.
+const PRINCIPAL_ANYWHERE: &[&str] = &["raisin:Agent"];
+
 /// The principal keys of `node_type` in the workspace of `scope` (empty
-/// outside `raisin:access_control` or for any other type).
+/// for any other type, and outside `raisin:access_control` for every type but
+/// those of [`PRINCIPAL_ANYWHERE`]).
 pub fn principal_keys(scope: &PermissionScope, node_type: &str) -> &'static [&'static str] {
-    if scope.workspace != ACL_WORKSPACE {
+    if scope.workspace != ACL_WORKSPACE && !PRINCIPAL_ANYWHERE.contains(&node_type) {
         return &[];
     }
     PRINCIPAL_KEYS

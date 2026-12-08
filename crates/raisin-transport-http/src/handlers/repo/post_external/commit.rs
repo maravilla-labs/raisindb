@@ -30,12 +30,8 @@ pub(super) async fn handle_external_upload_commit<S: Storage + TransactionalStor
     auth_context: Option<AuthContext>,
     message: String,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    let actor = q.commit_actor.clone().unwrap_or_else(|| {
-        auth_context
-            .as_ref()
-            .map(|ctx| ctx.actor_id())
-            .unwrap_or_else(|| "system".to_string())
-    });
+    let actor =
+        crate::commit_actor::commit_actor(auth_context.as_ref(), q.commit_actor.as_deref())?;
 
     let mut tx = nodes_svc.transaction();
 

@@ -27,11 +27,8 @@ pub(super) async fn handle_commit<S: Storage + TransactionalStorage + 'static>(
         .message
         .as_ref()
         .ok_or_else(|| ApiError::validation_failed("message is required for commit command"))?;
-    let actor = params.actor.clone().unwrap_or_else(|| {
-        auth.as_ref()
-            .map(|ctx| ctx.actor_id())
-            .unwrap_or_else(|| "system".to_string())
-    });
+    // Recorded under the caller; another actor only for the system or an admin.
+    let actor = crate::commit_actor::commit_actor(auth.as_ref(), params.actor.as_deref())?;
 
     let operations = params
         .operations
@@ -53,7 +50,12 @@ pub(super) async fn handle_commit<S: Storage + TransactionalStorage + 'static>(
     let repo = tenant.repository(repository);
     let workspace = repo.workspace(ws);
 
+    // The transaction is judged as the caller (RLS on every operation); without
+    // an auth context every write in it is refused.
     let mut tx = workspace.nodes().branch(branch).transaction();
+    if let Some(a) = &auth {
+        tx = tx.with_auth_context(a.clone());
+    }
 
     for op in tx_operations {
         match op {
@@ -105,11 +107,8 @@ pub(super) async fn handle_save<S: Storage + TransactionalStorage + 'static>(
         .message
         .as_ref()
         .ok_or_else(|| ApiError::validation_failed("message is required for save command"))?;
-    let actor = params.actor.clone().unwrap_or_else(|| {
-        auth.as_ref()
-            .map(|ctx| ctx.actor_id())
-            .unwrap_or_else(|| "system".to_string())
-    });
+    // Recorded under the caller; another actor only for the system or an admin.
+    let actor = crate::commit_actor::commit_actor(auth.as_ref(), params.actor.as_deref())?;
 
     let node = nodes_svc
         .get_by_path(path)
@@ -120,7 +119,12 @@ pub(super) async fn handle_save<S: Storage + TransactionalStorage + 'static>(
     let tenant = connection.tenant(tenant_id);
     let repo = tenant.repository(repository);
     let workspace = repo.workspace(ws);
+    // The transaction is judged as the caller (RLS on every operation); without
+    // an auth context every write in it is refused.
     let mut tx = workspace.nodes().branch(branch).transaction();
+    if let Some(a) = &auth {
+        tx = tx.with_auth_context(a.clone());
+    }
 
     if let Some(operations) = &params.operations {
         if let Some(first_op) = operations.first() {
@@ -174,11 +178,8 @@ pub(super) async fn handle_create_cmd(
         .message
         .as_ref()
         .ok_or_else(|| ApiError::validation_failed("message is required for create command"))?;
-    let actor = params.actor.clone().unwrap_or_else(|| {
-        auth.as_ref()
-            .map(|ctx| ctx.actor_id())
-            .unwrap_or_else(|| "system".to_string())
-    });
+    // Recorded under the caller; another actor only for the system or an admin.
+    let actor = crate::commit_actor::commit_actor(auth.as_ref(), params.actor.as_deref())?;
 
     let operations = params
         .operations
@@ -204,7 +205,12 @@ pub(super) async fn handle_create_cmd(
     let tenant = connection.tenant(tenant_id);
     let repo = tenant.repository(repository);
     let workspace = repo.workspace(ws);
+    // The transaction is judged as the caller (RLS on every operation); without
+    // an auth context every write in it is refused.
     let mut tx = workspace.nodes().branch(branch).transaction();
+    if let Some(a) = &auth {
+        tx = tx.with_auth_context(a.clone());
+    }
 
     tx.create(node);
 
@@ -236,11 +242,8 @@ pub(super) async fn handle_delete_cmd<S: Storage + TransactionalStorage + 'stati
         .message
         .as_ref()
         .ok_or_else(|| ApiError::validation_failed("message is required for delete command"))?;
-    let actor = params.actor.clone().unwrap_or_else(|| {
-        auth.as_ref()
-            .map(|ctx| ctx.actor_id())
-            .unwrap_or_else(|| "system".to_string())
-    });
+    // Recorded under the caller; another actor only for the system or an admin.
+    let actor = crate::commit_actor::commit_actor(auth.as_ref(), params.actor.as_deref())?;
 
     let node = nodes_svc
         .get_by_path(path)
@@ -266,7 +269,12 @@ pub(super) async fn handle_delete_cmd<S: Storage + TransactionalStorage + 'stati
     let tenant = connection.tenant(tenant_id);
     let repo = tenant.repository(repository);
     let workspace = repo.workspace(ws);
+    // The transaction is judged as the caller (RLS on every operation); without
+    // an auth context every write in it is refused.
     let mut tx = workspace.nodes().branch(branch).transaction();
+    if let Some(a) = &auth {
+        tx = tx.with_auth_context(a.clone());
+    }
 
     for id in ids_to_delete {
         tx.delete(id);

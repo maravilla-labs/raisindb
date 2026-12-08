@@ -85,8 +85,11 @@ pub async fn repo_post_root(
         node.node_type
     );
 
-    if let Some(commit) = commit_info {
-        // Commit mode: Create node via transaction
+    if let Some(mut commit) = commit_info {
+        // Commit mode: Create node via transaction. Recorded under the caller;
+        // another actor only for the system or an admin.
+        commit.actor =
+            crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(&commit.actor))?;
         node.created_by = Some(commit.actor.clone());
         node.updated_by = Some(commit.actor.clone());
 
@@ -421,6 +424,9 @@ async fn handle_json_post<S: Storage + TransactionalStorage + 'static>(
         message: format!("Create node: {}", node.name),
         actor: default_actor,
     });
+    // Recorded under the caller; another actor only for the system or an admin.
+    let mut commit = commit;
+    commit.actor = crate::commit_actor::commit_actor(auth_context.as_ref(), Some(&commit.actor))?;
 
     node.created_by = Some(commit.actor.clone());
     node.updated_by = Some(commit.actor.clone());

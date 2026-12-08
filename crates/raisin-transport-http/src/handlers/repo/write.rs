@@ -94,7 +94,12 @@ pub async fn repo_put(
         let mut tx = nodes_svc.transaction();
         tx.update(node.id.clone(), properties.clone());
 
-        let revision = tx.commit(commit.message, commit.actor).await?;
+        let revision = tx
+            .commit(
+                commit.message,
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(&commit.actor))?,
+            )
+            .await?;
 
         // Fetch the updated node to return
         let updated_node = nodes_svc.get_by_path(path).await?;
@@ -192,7 +197,12 @@ pub async fn repo_delete(
             tx.delete(id.clone());
         }
 
-        let revision = tx.commit(commit.message, commit.actor).await?;
+        let revision = tx
+            .commit(
+                commit.message,
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(&commit.actor))?,
+            )
+            .await?;
 
         return Ok((
             StatusCode::OK,

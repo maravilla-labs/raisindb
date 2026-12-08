@@ -312,3 +312,37 @@ fn a_principal_is_moved_only_by_an_administrator() {
     folder.node_type = "raisin:Folder".to_string();
     assert_eq!(principal_move_refused(&auth, &scope(), [&folder]), None);
 }
+
+#[test]
+fn an_agent_s_rights_are_admin_only_in_any_workspace() {
+    let content = PermissionScope::new("ai", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![
+                raisin_models::permissions::Operation::Create,
+                raisin_models::permissions::Operation::Update,
+            ],
+        )],
+        false,
+    );
+    let mut agent = own_user_node();
+    agent.node_type = "raisin:Agent".to_string();
+    agent.path = "/agents/helper".to_string();
+    agent.workspace = Some("ai".to_string());
+    let k = keys(&["anonymous", "execution_context", "groups", "roles"]);
+    assert_eq!(forbidden_update_fields(&agent, &k, &editor, &content), k);
+    assert_eq!(
+        forbidden_create_fields("/agents/x", "raisin:Agent", &k, &editor, &content),
+        k
+    );
+    // Its prompt and model stay the editor's.
+    assert!(forbidden_update_fields(
+        &agent,
+        &keys(&["system_prompt", "model"]),
+        &editor,
+        &content
+    )
+    .is_empty());
+    assert!(forbidden_update_fields(&agent, &k, &alice(vec![], true), &content).is_empty());
+}

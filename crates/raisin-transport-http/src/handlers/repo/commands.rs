@@ -185,7 +185,12 @@ async fn handle_rename<S: Storage + TransactionalStorage + 'static>(
 
         let mut tx = nodes_svc.transaction();
         tx.rename(node.id.clone(), new_name.clone());
-        let revision = tx.commit(message.clone(), actor.clone()).await?;
+        let revision = tx
+            .commit(
+                message.clone(),
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(actor))?,
+            )
+            .await?;
 
         return Ok((
             StatusCode::OK,
@@ -220,7 +225,12 @@ async fn handle_move<S: Storage + TransactionalStorage + 'static>(
     if let (Some(message), Some(actor)) = (&params.message, &params.actor) {
         let mut tx = nodes_svc.transaction();
         tx.move_node(node.id.clone(), new_path.clone());
-        let revision = tx.commit(message.clone(), actor.clone()).await?;
+        let revision = tx
+            .commit(
+                message.clone(),
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(actor))?,
+            )
+            .await?;
 
         return Ok((
             StatusCode::OK,
@@ -255,7 +265,12 @@ async fn handle_copy<S: Storage + TransactionalStorage + 'static>(
 
         let mut tx = nodes_svc.transaction();
         tx.copy(path.to_string(), target_parent, new_name);
-        let revision = tx.commit(message.clone(), actor.clone()).await?;
+        let revision = tx
+            .commit(
+                message.clone(),
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(actor))?,
+            )
+            .await?;
 
         return Ok((
             StatusCode::OK,
@@ -295,7 +310,12 @@ async fn handle_copy_tree<S: Storage + TransactionalStorage + 'static>(
 
         let mut tx = nodes_svc.transaction();
         tx.copy_tree(path.to_string(), target_parent, new_name);
-        let revision = tx.commit(message.clone(), actor.clone()).await?;
+        let revision = tx
+            .commit(
+                message.clone(),
+                crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(actor))?,
+            )
+            .await?;
 
         return Ok((
             StatusCode::OK,
@@ -327,7 +347,13 @@ async fn handle_reorder<S: Storage + TransactionalStorage + 'static>(
     })?;
     let move_position = params.move_position.as_deref().unwrap_or("after");
     let message = params.message.as_deref();
-    let actor = params.actor.as_deref();
+    // Recorded under the caller; another actor only for the system or an admin.
+    let actor = params
+        .actor
+        .as_deref()
+        .map(|a| crate::commit_actor::commit_actor(nodes_svc.auth_context(), Some(a)))
+        .transpose()?;
+    let actor = actor.as_deref();
 
     let current_node = nodes_svc
         .get_by_path(path)

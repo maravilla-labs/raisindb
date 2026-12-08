@@ -17,6 +17,7 @@ pub mod origin;
 mod routes;
 #[cfg(feature = "storage-rocksdb")]
 pub use routes::operator_package_routes;
+pub(crate) mod commit_actor;
 pub mod state;
 mod types;
 pub mod upload_processors;
