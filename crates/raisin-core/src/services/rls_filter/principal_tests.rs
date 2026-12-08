@@ -620,3 +620,37 @@ fn a_node_is_not_turned_into_or_out_of_a_function_by_an_editor() {
         ("raisin:Function", &[])
     ));
 }
+
+#[test]
+fn any_type_change_in_the_functions_workspace_is_an_administrator_s() {
+    let scope = PermissionScope::new("functions", "main");
+    let editor = alice(
+        vec![Permission::new(
+            "**",
+            vec![raisin_models::permissions::Operation::Update],
+        )],
+        false,
+    );
+    assert!(principal_type_change_refused(
+        &editor,
+        &scope,
+        "/lib/x",
+        ("raisin:Asset", &[]),
+        ("raisin:Trigger", &[])
+    ));
+    assert!(!principal_type_change_refused(
+        &alice(vec![], true),
+        &scope,
+        "/lib/x",
+        ("raisin:Asset", &[]),
+        ("raisin:Trigger", &[])
+    ));
+    // Elsewhere an ordinary type change stays the editor's.
+    assert!(!principal_type_change_refused(
+        &editor,
+        &PermissionScope::new("content", "main"),
+        "/x",
+        ("raisin:Asset", &[]),
+        ("raisin:Folder", &[])
+    ));
+}

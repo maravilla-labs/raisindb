@@ -789,3 +789,48 @@ async fn a_node_is_not_turned_into_a_function_by_an_editor() {
     let tx = begin(&st, editor).await.unwrap();
     assert!(denied(tx.put_node("content", &f).await));
 }
+
+#[tokio::test]
+async fn a_type_change_in_the_functions_workspace_needs_an_administrator() {
+    let (_dir, st) = storage().await;
+    for name in ["raisin:Asset", "raisin:Trigger"] {
+        let nt: NodeType = serde_json::from_value(serde_json::json!({
+            "name": name, "strict": false, "allowed_children": ["*"]
+        }))
+        .unwrap();
+        st.node_types()
+            .upsert(
+                BranchScope::new(T, R, B),
+                nt,
+                CommitMetadata::system("seed"),
+            )
+            .await
+            .unwrap();
+    }
+    let mut w = Workspace::new("functions".to_string());
+    w.config.default_branch = B.to_string();
+    WorkspaceService::new(st.clone())
+        .put(T, R, w)
+        .await
+        .unwrap();
+    let a = node("a", "/a", "raisin:Asset", &[("title", s("t"))]);
+    let tx = begin(&st, AuthContext::system()).await.unwrap();
+    tx.add_node("functions", &a).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // Same properties, another type: no key changes, still refused.
+    let mut t = a.clone();
+    t.node_type = "raisin:Trigger".into();
+    let editor = alice_with(
+        false,
+        vec![Permission::new(
+            "**",
+            vec![Operation::Read, Operation::Update],
+        )],
+    );
+    let tx = begin(&st, editor).await.unwrap();
+    assert!(denied(tx.put_node("functions", &t).await));
+    let tx = begin(&st, alice(true)).await.unwrap();
+    tx.put_node("functions", &t).await.unwrap();
+    tx.commit().await.unwrap();
+}

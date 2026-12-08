@@ -367,7 +367,10 @@ pub fn principal_type_change_refused(
         return false;
     }
     let function = |t: (&str, &[String])| super::function_guard::is_function_type(t.0, t.1);
-    if principal_keys_of(scope, old.0, old.1).is_empty()
+    // In the functions workspace a type decides what runs (a trigger, a flow,
+    // an asset): any type change there is an administrator's.
+    if !super::function_guard::is_functions_workspace(scope)
+        && principal_keys_of(scope, old.0, old.1).is_empty()
         && principal_keys_of(scope, new.0, new.1).is_empty()
         && !function(old)
         && !function(new)
