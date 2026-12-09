@@ -393,9 +393,9 @@ async fn wait_for_job_completion(
 ) -> Result<Value> {
     use tokio::time::{sleep, Duration};
 
-    const POLL_INTERVAL_MS: u64 = 100;
     const MAX_WAIT_MS: u64 = 300_000; // 5 minutes
     let start = std::time::Instant::now();
+    let mut attempt = 0u32;
 
     loop {
         let status = job_registry.get_status(job_id).await?;
@@ -438,7 +438,8 @@ async fn wait_for_job_completion(
                 if start.elapsed().as_millis() as u64 > MAX_WAIT_MS {
                     return Err(Error::Backend("Function execution timeout".to_string()));
                 }
-                sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+                sleep(raisin_storage::jobs::poll_delay(attempt)).await;
+                attempt = attempt.saturating_add(1);
             }
         }
     }

@@ -23,6 +23,7 @@ pub mod flow_starters;
 pub mod monitor;
 pub mod mount_events;
 pub mod persistence;
+pub mod poll;
 pub mod pool;
 pub mod registry;
 pub mod types;
@@ -44,6 +45,7 @@ pub use mount_events::{
     global_mount_broadcaster, mount_channel_key, MountSyncBroadcaster, MountSyncEvent,
 };
 pub use persistence::JobPersistence;
+pub use poll::poll_delay;
 pub use pool::{CategoryPoolStats, WorkerPool, WorkerPoolStats};
 pub use registry::{global_registry, JobRegistry};
 pub use types::{

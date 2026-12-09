@@ -146,11 +146,13 @@ impl JobRegistry {
     /// Wait for a job to complete
     pub async fn wait_for_completion(&self, job_id: &JobId) -> Result<JobStatus> {
         // Poll the job status until it's no longer running
+        let mut attempt = 0u32;
         loop {
             let status = self.get_status(job_id).await?;
             match status {
                 JobStatus::Running | JobStatus::Executing | JobStatus::Scheduled => {
-                    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(crate::jobs::poll_delay(attempt)).await;
+                    attempt = attempt.saturating_add(1);
                 }
                 _ => return Ok(status),
             }

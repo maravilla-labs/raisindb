@@ -403,6 +403,7 @@ async fn wait_for_job_terminal_state(
     wait_timeout_ms: u64,
 ) -> Result<WaitedJob, ApiError> {
     let poll = async {
+        let mut attempt = 0u32;
         loop {
             let info = rocksdb
                 .job_registry()
@@ -417,7 +418,8 @@ async fn wait_for_job_terminal_state(
                 return Ok::<WaitedJob, ApiError>(WaitedJob::Completed(info));
             }
 
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(raisin_storage::jobs::poll_delay(attempt)).await;
+            attempt = attempt.saturating_add(1);
         }
     };
 
