@@ -74,6 +74,7 @@ regex = "1"
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 mime_guess = { workspace = true }
 hex.workspace = true
 dashmap = "6.1"

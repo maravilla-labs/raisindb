@@ -99,6 +99,34 @@ pub fn methods() -> Vec<ApiMethodDescriptor> {
                 })
             },
         },
+        // crypto.verifyEd25519(message, signature, publicKey) -> boolean
+        //   signature, publicKey: base64url without padding (a JWS's third segment, a JWK's `x`).
+        ApiMethodDescriptor {
+            internal_name: "crypto_verify_ed25519",
+            js_name: "verifyEd25519",
+            py_name: "verify_ed25519",
+            category: "crypto",
+            args: vec![
+                ArgSpec::new("message", ArgType::String),
+                ArgSpec::new("signature", ArgType::String),
+                ArgSpec::new("public_key", ArgType::String),
+            ],
+            return_type: ReturnType::Bool,
+            invoker: |api: Arc<dyn FunctionApi>,
+                      args: Vec<Value>|
+             -> BoxFuture<'static, Result<InvokeResult>> {
+                Box::pin(async move {
+                    let mut parser = ArgParser::new(&args);
+                    let message = parser.string()?;
+                    let signature = parser.string()?;
+                    let public_key = parser.string()?;
+                    let ok = api
+                        .crypto_verify_ed25519(&message, &signature, &public_key)
+                        .await?;
+                    Ok(InvokeResult::Bool(ok))
+                })
+            },
+        },
         // crypto.generateKeyPair(alg?) -> { alg, publicJwk, privateJwk }
         ApiMethodDescriptor {
             internal_name: "crypto_generate_key_pair",

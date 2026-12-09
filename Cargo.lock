@@ -7688,6 +7688,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dashmap 6.1.0",
+ "ed25519-dalek",
  "futures",
  "glob",
  "hex",

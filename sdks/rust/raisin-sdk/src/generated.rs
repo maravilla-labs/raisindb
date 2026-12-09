@@ -918,6 +918,18 @@ pub mod crypto {
         crate::wire::decode_string(&raw)
     }
 
+    /// `raisin.crypto.verifyEd25519` — registry method `crypto_verify_ed25519`.
+    pub fn verify_ed25519(message: &str, signature: &str, public_key: &str) -> crate::Result<bool> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(message)?,
+            ::serde_json::to_value(signature)?,
+            ::serde_json::to_value(public_key)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("crypto_verify_ed25519", &args)?;
+        crate::wire::decode_bool(&raw)
+    }
+
     /// `raisin.crypto.verifyJwt` — registry method `crypto_verify_jwt`.
     pub fn verify_jwt(token: &str, opts: Option<::serde_json::Value>) -> crate::Result<::serde_json::Value> {
         let args = ::serde_json::Value::Array(vec![

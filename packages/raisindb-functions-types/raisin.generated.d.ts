@@ -71,6 +71,7 @@ declare namespace raisin {
     function randomBytes(n: number): Promise<string>;
     function signJwt(claims: any, private_jwk: any, opts?: any): Promise<string>;
     function uuid(): Promise<string>;
+    function verifyEd25519(message: string, signature: string, public_key: string): Promise<boolean>;
     function verifyJwt(token: string, opts?: any): Promise<any>;
   }
 

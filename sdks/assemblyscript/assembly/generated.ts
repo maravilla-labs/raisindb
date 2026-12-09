@@ -288,6 +288,11 @@ export namespace crypto {
     return call("crypto_uuid", "[]");
   }
 
+  /** `raisin.crypto.verifyEd25519` — registry method `crypto_verify_ed25519`. Returns raw JSON. */
+  export function verifyEd25519(message: string, signature: string, public_key: string): string {
+    return call("crypto_verify_ed25519", argsOf([jsonString(message), jsonString(signature), jsonString(public_key)]));
+  }
+
   /** `raisin.crypto.verifyJwt` — registry method `crypto_verify_jwt`. Returns raw JSON. */
   export function verifyJwt(token: string, opts: string | null): string {
     return call("crypto_verify_jwt", argsOf([jsonString(token), (opts == null ? "null" : opts!)]));

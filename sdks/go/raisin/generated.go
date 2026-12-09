@@ -268,6 +268,11 @@ func (CryptoAPI) Uuid() (string, error) {
 	return callString("crypto_uuid", nil)
 }
 
+// VerifyEd25519 calls the RaisinDB registry method "crypto_verify_ed25519".
+func (CryptoAPI) VerifyEd25519(message string, signature string, public_key string) (bool, error) {
+	return callBool("crypto_verify_ed25519", []any{message, signature, public_key})
+}
+
 // VerifyJwt calls the RaisinDB registry method "crypto_verify_jwt".
 func (CryptoAPI) VerifyJwt(token string, opts any) (json.RawMessage, error) {
 	return callJSON("crypto_verify_jwt", []any{token, opts})

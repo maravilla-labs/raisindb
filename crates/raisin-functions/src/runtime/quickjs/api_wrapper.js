@@ -923,6 +923,14 @@ globalThis.raisin = {
         // hash(input, alg?) -> lowercase hex digest; alg "sha256" (default)
         // or "sha512". An unsupported alg throws rather than falling back.
         hash: (input, alg) => __call('crypto_hash', [input, alg === undefined ? null : alg]),
+        // verifyEd25519(message, signature, publicKey) -> boolean. Strict Ed25519 over the UTF-8 bytes of
+        // message; signature and publicKey are base64url without padding (a JWS's third segment, a JWK's x).
+        // A signature that does not match is false; malformed input throws, so a typo is not "wrong signature".
+        verifyEd25519: (message, signature, publicKey) => {
+            const r = __call('crypto_verify_ed25519', [message, signature, publicKey]);
+            if (__isErr(r)) throw new Error(r.message);
+            return r;
+        },
         // generateKeyPair(alg?) -> { alg, publicJwk, privateJwk }; alg defaults
         // to "ES256" (ECDSA P-256). Publish publicJwk in a JWKS; keep
         // privateJwk secret — never log it or write it to a public node.

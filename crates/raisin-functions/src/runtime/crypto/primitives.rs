@@ -101,6 +101,32 @@ pub fn hash_hex(input: &str, alg: Option<&str>) -> Result<String> {
     Ok(hex::encode(digest.as_ref()))
 }
 
+/// Whether `signature` is a valid Ed25519 signature over the UTF-8 bytes of `message` by `public_key`.
+///
+/// Both are base64url without padding (the JOSE spelling: a JWK's `x`, a JWS's third segment). A signature that does
+/// not match is `false`; one that is not 64 bytes, or a key that is not 32 bytes of a valid point, is an error, so a
+/// caller's typo does not read as "the signature was wrong". Strict verification, as for the plan's own signature:
+/// small-order keys and malleable encodings are refused. The key is the caller's input, so nothing here is a secret.
+pub fn verify_ed25519(message: &str, signature: &str, public_key: &str) -> Result<bool> {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let bad = |what: &str| Error::Validation(format!("[crypto:bad_input] verifyEd25519: {what}"));
+    let decode =
+        |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s.trim_end_matches('='));
+
+    let key: [u8; 32] = decode(public_key)
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or_else(|| bad("the public key is not 32 bytes of base64url"))?;
+    let key = VerifyingKey::from_bytes(&key)
+        .map_err(|_| bad("the public key is not a valid Ed25519 point"))?;
+    let signature = decode(signature)
+        .ok()
+        .and_then(|s| Signature::from_slice(&s).ok())
+        .ok_or_else(|| bad("the signature is not 64 bytes of base64url"))?;
+    Ok(key.verify_strict(message.as_bytes(), &signature).is_ok())
+}
+
 /// Generate a fresh signing keypair. Only `ES256` (ECDSA on P-256 with SHA-256)
 /// is supported — it is what JOSE verifiers implement everywhere and what
 /// `verify_jwt` can already check.
@@ -818,5 +844,52 @@ mod tests {
                 "randomBytes({n}) was not base64url-unpadded: {out}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod verify_ed25519_tests {
+    use super::verify_ed25519;
+    use base64::Engine as _;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn b64(b: &[u8]) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+    }
+
+    #[test]
+    fn accepts_a_real_signature_and_refuses_everything_else() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let public = b64(&key.verifying_key().to_bytes());
+        let sig = b64(&key.sign(b"head.body").to_bytes());
+        assert_eq!(verify_ed25519("head.body", &sig, &public).unwrap(), true);
+        assert_eq!(verify_ed25519("head.bodyX", &sig, &public).unwrap(), false);
+        let other = b64(&SigningKey::from_bytes(&[8u8; 32])
+            .verifying_key()
+            .to_bytes());
+        assert_eq!(verify_ed25519("head.body", &sig, &other).unwrap(), false);
+    }
+
+    #[test]
+    fn malformed_input_is_an_error_not_a_false() {
+        let public = b64(&SigningKey::from_bytes(&[7u8; 32])
+            .verifying_key()
+            .to_bytes());
+        assert!(verify_ed25519("m", "AAAA", &public).is_err());
+        assert!(verify_ed25519("m", &b64(&[0u8; 64]), "AAAA").is_err());
+        assert!(verify_ed25519("m", "not base64 !", &public).is_err());
+    }
+
+    #[test]
+    fn rfc_8032_test_vector_1_verifies() {
+        // RFC 8032 §7.1, TEST 1: the empty message.
+        let public =
+            hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+                .unwrap();
+        let sig = hex::decode(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        )
+        .unwrap();
+        assert_eq!(verify_ed25519("", &b64(&sig), &b64(&public)).unwrap(), true);
     }
 }

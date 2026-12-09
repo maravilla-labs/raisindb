@@ -1765,6 +1765,50 @@ async fn test_crypto_verify_jwt_roundtrip() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_crypto_verify_ed25519_in_js() {
+    let runtime = QuickJsRuntime::new();
+
+    // RFC 8032 §7.1 test 1 (the empty message), as a JWK `x` and a JWS signature segment. The mock delegates to the
+    // real primitive, so this is the actual contract: true for the signature, false for another message, a throw for
+    // malformed input.
+    let code = r#"
+        function handler(input) {
+            var key = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+            var sig = "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc-bRr0lv18FlbviRlUUFDjnoQCw";
+            var out = {
+                ok: raisin.crypto.verifyEd25519("", sig, key),
+                other: raisin.crypto.verifyEd25519("x", sig, key),
+            };
+            try { raisin.crypto.verifyEd25519("", sig, "AAAA"); out.threw = false; } catch (e) { out.threw = true; }
+            return out;
+        }
+    "#;
+
+    let context = ExecutionContext::new("tenant1", "repo1", "main", "test-user")
+        .with_input(serde_json::json!({}));
+    let metadata = FunctionMetadata::javascript("test_crypto_verify_ed25519");
+    let api = Arc::new(MockFunctionApi::new(serde_json::json!({})));
+
+    let result = runtime
+        .execute(
+            &FunctionCode::from(code),
+            "handler",
+            context,
+            &metadata,
+            api,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(result.success, "function errored: {:?}", result.error);
+    let output = result.output.unwrap();
+    assert_eq!(output["ok"], true, "{output}");
+    assert_eq!(output["other"], false);
+    assert_eq!(output["threw"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_crypto_sign_and_key_bindings_roundtrip_in_js() {
     let runtime = QuickJsRuntime::new();
 
@@ -2451,6 +2495,7 @@ async fn test_raisin_api_surface_snapshot() {
             "randomBytes",
             "signJwt",
             "uuid",
+            "verifyEd25519",
             "verifyJwt",
         ],
     );

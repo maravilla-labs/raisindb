@@ -988,6 +988,17 @@ pub trait FunctionApi: Send + Sync {
     /// and a case mismatch fails verification silently.
     async fn crypto_hash(&self, input: &str, alg: Option<&str>) -> Result<String>;
 
+    /// Whether `signature` is a valid Ed25519 signature over the UTF-8 bytes of `message` by `public_key` (both
+    /// base64url, unpadded). Pure and offline, so every implementation shares this one.
+    async fn crypto_verify_ed25519(
+        &self,
+        message: &str,
+        signature: &str,
+        public_key: &str,
+    ) -> Result<bool> {
+        crate::runtime::crypto::verify_ed25519(message, signature, public_key)
+    }
+
     /// Generate a signing keypair; `alg` defaults to `"ES256"` (ECDSA P-256).
     ///
     /// Returns `{ alg, publicJwk, privateJwk }`. The private JWK is returned to

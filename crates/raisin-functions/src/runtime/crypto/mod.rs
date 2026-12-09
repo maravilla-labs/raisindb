@@ -24,7 +24,8 @@
 
 mod primitives;
 pub use primitives::{
-    generate_key_pair, hash_hex, random_bytes, random_bytes_check_len, sign_jwt, SignJwtOptions,
+    generate_key_pair, hash_hex, random_bytes, random_bytes_check_len, sign_jwt, verify_ed25519,
+    SignJwtOptions,
 };
 
 use jsonwebtoken::jwk::JwkSet;
