@@ -216,6 +216,7 @@ where
     metadata.identity_policy = identity_policy;
     metadata.resource_limits = resource_limits;
     metadata.execution_context = extract_execution_context(func_node);
+    metadata.isolated = extract_isolated(func_node);
 
     Ok((code, metadata))
 }
@@ -372,6 +373,14 @@ pub fn extract_identity_policy(node: &Node) -> IdentityPolicy {
             IdentityPolicy::default()
         }
     }
+}
+
+/// Whether a function node is marked `execution: isolated`.
+pub fn extract_isolated(node: &Node) -> bool {
+    matches!(
+        node.properties.get("execution"),
+        Some(PropertyValue::String(v)) if v == "isolated"
+    )
 }
 
 /// Extract execution_context from node properties.
@@ -1132,5 +1141,20 @@ import { log } from "../agent-shared/logger.js";
                 .await
                 .is_ok()
         );
+    }
+
+    /// `load_function_code` (the WS invoke, WS SQL, trigger and flow path)
+    /// reads `execution: isolated` through the same extractor the HTTP
+    /// builders use.
+    #[test]
+    fn execution_isolated_is_read_from_the_node() {
+        let mut f = function_node(Some("javascript"));
+        assert!(!extract_isolated(&f));
+        f.properties
+            .insert("execution".into(), PropertyValue::String("isolated".into()));
+        assert!(extract_isolated(&f));
+        f.properties
+            .insert("execution".into(), PropertyValue::String("other".into()));
+        assert!(!extract_isolated(&f));
     }
 }

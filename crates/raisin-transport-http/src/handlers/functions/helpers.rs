@@ -13,7 +13,7 @@ use chrono::Utc;
 use raisin_binary::BinaryStorage;
 use raisin_functions::execution::code_loader::{
     extract_code_bytes_from_asset, extract_code_from_asset, extract_email_policy,
-    extract_execution_context, extract_identity_policy, extract_network_policy,
+    extract_execution_context, extract_identity_policy, extract_isolated, extract_network_policy,
     extract_secret_policy,
 };
 use raisin_functions::{
@@ -453,6 +453,9 @@ pub(super) fn build_metadata(node: &Node) -> Result<FunctionMetadata, ApiError> 
     // with a narrow role read nothing), while the same function invoked over
     // the WebSocket, by a trigger or a flow ran as the system.
     metadata.execution_context = extract_execution_context(node);
+    // `execution: isolated` — without it the executor's gate would see an
+    // ordinary function and let a direct invoke / webhook run it.
+    metadata.isolated = extract_isolated(node);
 
     if let Some(json) = property_as_json(node.properties.get("triggers")) {
         metadata.triggers = serde_json::from_value(json).unwrap_or_default();
@@ -791,6 +794,23 @@ mod policy_tests {
             })),
         );
         node
+    }
+
+    /// HTTP invoke, the webhook trigger and the MCP invoker all build their
+    /// `LoadedFunction` through `build_loaded_function`. If `execution:
+    /// isolated` did not reach the metadata here, `FunctionExecutor::execute`
+    /// would see an ordinary function and run it with an identity.
+    #[test]
+    fn execution_isolated_reaches_the_metadata_of_every_http_path() {
+        let mut node = node_with_policies();
+        assert!(!build_metadata(&node).unwrap().isolated);
+        node.properties.insert(
+            "execution".to_string(),
+            PropertyValue::String("isolated".to_string()),
+        );
+        assert!(build_metadata(&node).unwrap().isolated);
+        let loaded = build_loaded_function(&node, "export const x = 1;").unwrap();
+        assert!(loaded.metadata.isolated);
     }
 
     /// The regression this exists for: `build_metadata` read `network_policy`
