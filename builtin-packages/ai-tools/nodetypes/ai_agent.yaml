@@ -390,6 +390,11 @@ properties:
       ones this policy allows as `page.<name>`. A call runs in the user's
       browser and its result comes back through the SDK; if the page does not
       answer within `timeout_ms` the agent is told the page is unavailable.
+      A call to a tool the page marks read-only (`readOnlyHint`) needs no
+      confirmation from a person, so it waits only `read_timeout_ms` (default
+      60000, never more than `timeout_ms` unless set explicitly): a page that
+      does not answer a read costs one minute, then the agent is told "the page
+      did not answer: <tool>" and carries on.
       Results a page marks untrusted are shown to the model as data, never as
       instructions.
 
@@ -397,7 +402,8 @@ properties:
         kind: webmcp          # the only kind
         allow: ["*"]          # globs over page tool names (default: all)
         deny: []              # globs to refuse, applied after allow
-        timeout_ms: 120000    # how long a call may wait (default 120000, max 600000)
+        timeout_ms: 120000    # how long a call may wait, e.g. for a person to confirm it (default 120000, max 600000)
+        read_timeout_ms: 60000  # how long a read-only call may wait (default 60000, max 600000)
 
   - name: attachments
     title: Attachments

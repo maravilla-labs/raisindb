@@ -8,11 +8,15 @@
  */
 
 import {
-  CLIENT_TOOL_RELAY, CLIENT_RESUME_PREFIX, allowedClientTools, bareClientName, pageToolName,
+  CLIENT_TOOL_RELAY, CLIENT_RESUME_PREFIX, DEFAULT_READ_TIMEOUT_MS, allowedClientTools, bareClientName, pageToolName,
 } from '../agent-shared/client-tools.js';
 import { setClient, boundedContent, contentOfClientEnvelope } from './state.js';
 
 export const EXPIRED_MESSAGE = 'The page did not answer in time. The action may still be waiting for the person, or may already have run. Read the page again before retrying, and never repeat a create without checking.';
+/** The expiry answer for a non-mutating page call. */
+export function readExpiredMessage(name) {
+  return `The page did not answer: ${name}. Nothing was changed. Carry on without it, or tell the person the page is not responding.`;
+}
 export const CANCELLED_MESSAGE = 'The run was stopped before this action was confirmed. Nothing was done.';
 export const DECLINED_MESSAGE = 'The person declined this action. Ask them what they want instead; do not retry it.';
 
@@ -63,7 +67,10 @@ export function clientQueueEntry(state, call, found, fp) {
       name: found.bare,
       args: call.args && typeof call.args === 'object' ? call.args : {},
       client_id: state.client.client_id,
-      timeout_ms: state.client.policy.timeout_ms,
+      // A mutating call may wait for the person to confirm it; a read waits briefly.
+      timeout_ms: readOnly
+        ? (state.client.policy.read_timeout_ms || Math.min(DEFAULT_READ_TIMEOUT_MS, state.client.policy.timeout_ms))
+        : state.client.policy.timeout_ms,
     },
   };
 }
@@ -148,7 +155,9 @@ export function closeClientCall(state, ev, run) {
   if (reason === 'expired') {
     state.turn_stats.neutral = (state.turn_stats.neutral || 0) + 1;
     state.expiry_streak = (state.expiry_streak || 0) + 1;
-    state.results.push({ call_id: aw.call_id, synthetic: true, content: { ok: false, error: 'expired', code: 'expired', message: EXPIRED_MESSAGE } });
+    // A read changed nothing, so the model is told only that the page was silent.
+    const message = aw.mutating === false ? readExpiredMessage(aw.name) : EXPIRED_MESSAGE;
+    state.results.push({ call_id: aw.call_id, synthetic: true, content: { ok: false, error: 'expired', code: 'expired', message } });
     state.awaiting = null;
     return 'expired';
   }

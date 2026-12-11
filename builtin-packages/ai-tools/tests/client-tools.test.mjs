@@ -292,7 +292,7 @@ test('the state stays small however much the page offers', async () => {
 // ── the pure half ──────────────────────────────────────────────────────────
 
 test('policy defaults follow the contract', () => {
-  assert.deepEqual(parsePolicy({ kind: 'webmcp' }), { kind: 'webmcp', allow: ['*'], deny: [], timeout_ms: 120000 });
+  assert.deepEqual(parsePolicy({ kind: 'webmcp' }), { kind: 'webmcp', allow: ['*'], deny: [], timeout_ms: 120000, read_timeout_ms: 60000 });
   assert.equal(parsePolicy({ kind: 'webmcp', timeout_ms: 9999999 }).timeout_ms, 600000);
   assert.equal(parsePolicy(undefined), null);
   assert.equal(parsePolicy({ kind: 'other' }), null);
@@ -610,4 +610,39 @@ test('a page tool answer that failed (status failed, ok false) is a failure, not
   await s.modelDone([{ call_id: 'c1', name: 'page.insert_blocks', args: {} }]);
   await s.answer({ ok: false, error: 'no such slot' });
   assert.equal(s.state.progress.tool_failed, 1);
+});
+
+// ── a read does not wait for a person ──────────────────────────────────────
+
+test('a read-only page call is dispatched with the short read timeout; a mutating one keeps the agent timeout', async () => {
+  const s = sim(base({ client_policy: { ...POLICY, timeout_ms: 300000, read_timeout_ms: 45000 } }));
+  await s.start();
+  const r = await s.modelDone([{ call_id: 'r1', name: 'page.get_document', args: {} }]);
+  assert.equal(r.effects[0].args.client_call.timeout_ms, 45000);
+  const m = sim(base({ client_policy: { ...POLICY, timeout_ms: 300000, read_timeout_ms: 45000 } }));
+  await m.start();
+  const r2 = await m.modelDone([{ call_id: 'w1', name: 'page.insert_blocks', args: {} }]);
+  assert.equal(r2.effects[0].args.client_call.timeout_ms, 300000);
+});
+
+test('read_timeout_ms defaults to 60 s (never above the agent timeout) and is capped by the maximum', () => {
+  assert.equal(parsePolicy({ kind: 'webmcp' }).read_timeout_ms, 60000);
+  assert.equal(parsePolicy({ kind: 'webmcp', timeout_ms: 20000 }).read_timeout_ms, 20000);
+  assert.equal(parsePolicy({ kind: 'webmcp', read_timeout_ms: 5000 }).read_timeout_ms, 5000);
+  assert.equal(parsePolicy({ kind: 'webmcp', read_timeout_ms: 99999999 }).read_timeout_ms, 600000);
+  assert.equal(parsePolicy({ kind: 'webmcp', read_timeout_ms: 'x' }).read_timeout_ms, 60000);
+});
+
+test('a read that the page never answers expires with a plain "did not answer" the model can continue from', async () => {
+  const s = sim(base());
+  await s.start();
+  await s.modelDone([{ call_id: 'r1', name: 'page.get_document', args: {} }]);
+  s.park();
+  s.open = [];
+  const r = await s.send('request_closed', { request_id: 'run-1/req/1', reason: 'expired' });
+  const res = r.effects[0].tool_results[0];
+  assert.equal(r.effects[0].kind, 'request_model_turn');
+  assert.equal(res.content.code, 'expired');
+  assert.equal(res.content.message.startsWith('The page did not answer: page.get_document'), true);
+  assert.notEqual(res.content.message, EXPIRED);
 });

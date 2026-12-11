@@ -26,6 +26,8 @@ export const PAGE_WIRE_PREFIX = 'page__';
 
 export const DEFAULT_TIMEOUT_MS = 120000;
 export const MAX_TIMEOUT_MS = 600000;
+/** A read-only page call waits this long unless `read_timeout_ms` says otherwise (a page that does not answer a read costs one minute). */
+export const DEFAULT_READ_TIMEOUT_MS = 60000;
 
 const MAX_TOOLS = 48;
 const MAX_NAME_CHARS = 64;
@@ -49,7 +51,12 @@ export function parsePolicy(raw) {
   };
   const t = Number(raw.timeout_ms);
   const timeout = Number.isFinite(t) && t > 0 ? Math.min(Math.floor(t), MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
-  return { kind: 'webmcp', allow: list(raw.allow, ['*']), deny: list(raw.deny, []), timeout_ms: timeout };
+  // Non-mutating calls need no person to confirm, so they get a short wait of their own.
+  const r = Number(raw.read_timeout_ms);
+  const readTimeout = Number.isFinite(r) && r > 0
+    ? Math.min(Math.floor(r), MAX_TIMEOUT_MS)
+    : Math.min(DEFAULT_READ_TIMEOUT_MS, timeout);
+  return { kind: 'webmcp', allow: list(raw.allow, ['*']), deny: list(raw.deny, []), timeout_ms: timeout, read_timeout_ms: readTimeout };
 }
 
 function sizeOf(value) {

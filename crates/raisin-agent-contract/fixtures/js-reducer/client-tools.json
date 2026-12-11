@@ -156,7 +156,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -400,7 +401,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -563,7 +565,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -780,7 +783,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -986,7 +990,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -1215,7 +1220,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -1367,7 +1373,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -1588,7 +1595,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -1736,7 +1744,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -1836,7 +1845,7 @@
        "name": "get_document",
        "args": {},
        "client_id": "tab-1",
-       "timeout_ms": 120000
+       "timeout_ms": 60000
       },
       "__raisin_context": {
        "workspace": "ai",
@@ -1918,7 +1927,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -2056,7 +2066,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -2097,7 +2108,7 @@
        "ok": false,
        "error": "expired",
        "code": "expired",
-       "message": "The page did not answer in time. The action may still be waiting for the person, or may already have run. Read the page again before retrying, and never repeat a create without checking."
+       "message": "The page did not answer: page.get_document. Nothing was changed. Carry on without it, or tell the person the page is not responding."
       }
      }
     ],
@@ -2184,7 +2195,7 @@
         "ok": false,
         "error": "expired",
         "code": "expired",
-        "message": "The page did not answer in time. The action may still be waiting for the person, or may already have run. Read the page again before retrying, and never repeat a create without checking."
+        "message": "The page did not answer: page.get_document. Nothing was changed. Carry on without it, or tell the person the page is not responding."
        }
       }
      ],
@@ -2283,7 +2294,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -2324,7 +2336,7 @@
        "ok": false,
        "error": "expired",
        "code": "expired",
-       "message": "The page did not answer in time. The action may still be waiting for the person, or may already have run. Read the page again before retrying, and never repeat a create without checking."
+       "message": "The page did not answer: page.get_document. Nothing was changed. Carry on without it, or tell the person the page is not responding."
       }
      }
     ],
@@ -2437,7 +2449,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -2665,7 +2678,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
@@ -2845,7 +2859,8 @@
        "*"
       ],
       "deny": [],
-      "timeout_ms": 120000
+      "timeout_ms": 120000,
+      "read_timeout_ms": 60000
      },
      "client_id": "tab-1",
      "tools": [
