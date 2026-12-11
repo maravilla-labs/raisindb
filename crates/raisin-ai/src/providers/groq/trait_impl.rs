@@ -7,8 +7,8 @@ use std::pin::Pin;
 use crate::model_cache::ModelInfo;
 use crate::provider::{AIProviderTrait, ProviderError, Result};
 use crate::types::{
-    CompletionRequest, CompletionResponse, FunctionCall, Message, ResponseFormat, Role,
-    StreamChunk, ToolCall, Usage,
+    CompletionRequest, CompletionResponse, FunctionCall, Message, Role, StreamChunk, ToolCall,
+    Usage,
 };
 use crate::utils::strip_markdown_fences;
 
@@ -25,20 +25,20 @@ fn parse_llama_tool_calls(error_msg: &str) -> Option<Vec<ToolCall>> {
     crate::tool_call_extraction::extract_tool_calls_from_content(error_msg)
 }
 
-/// The same request with the forced-tool structured output swapped for plain
-/// JSON mode.
+/// The same request with the forced-tool structured output removed entirely.
 ///
 /// Groq's `JsonSchema` conversion is a synthetic tool plus a pinned
 /// `tool_choice`, and a model that answers in content rather than calling it
 /// fails the request outright. When the answer cannot be salvaged from the
-/// error, retrying in `json_object` mode is what makes the call SUCCEED rather
-/// than merely fail informatively: every Groq chat model supports JSON mode, and
-/// the schema is already described to the model in the prompt by every caller
-/// that asked for one. Shape is no longer guaranteed by the API on this path —
-/// but an unshaped answer the caller can parse beats no answer at all.
-fn as_json_object_request(request: &CompletionRequest) -> CompletionRequest {
+/// error, asking again WITHOUT any `response_format` or tool forcing is what
+/// makes the call succeed rather than merely fail informatively. It must not
+/// be `json_object`: OpenAI-compatible gateways behind a custom base URL
+/// (Infomaniak, for one) now refuse that mode outright. The schema is already
+/// described to the model in the prompt by every caller that asked for one, and
+/// the callers parse tolerantly.
+fn as_plain_request(request: &CompletionRequest) -> CompletionRequest {
     let mut fallback = request.clone();
-    fallback.response_format = Some(ResponseFormat::JsonObject);
+    fallback.response_format = None;
     fallback
 }
 
@@ -67,8 +67,8 @@ impl AIProviderTrait for GroqProvider {
             // Structured output that the model answered in CONTENT. Groq rejects
             // the request because the pinned `tool_choice` was not honoured, and
             // returns the model's answer only in `failed_generation`. Recover it
-            // if it is JSON; otherwise ask again in plain JSON mode, which every
-            // Groq chat model supports and no model can fail to "call".
+            // if it is JSON; otherwise ask again as a plain request, with no
+            // response_format and no forced tool.
             Err(ProviderError::RequestFailed(ref msg))
                 if is_schema_request(request.response_format.as_ref()) =>
             {
@@ -88,9 +88,9 @@ impl AIProviderTrait for GroqProvider {
                 tracing::debug!(
                     target: "groq",
                     model = %request.model,
-                    "structured output rejected and unsalvageable; retrying in json_object mode"
+                    "structured output rejected and unsalvageable; retrying without response_format"
                 );
-                let retry = Self::build_chat_request(&as_json_object_request(&request), false);
+                let retry = Self::build_chat_request(&as_plain_request(&request), false);
                 match self.send_api_request(&retry).await {
                     Ok(resp) => resp,
                     // Report the ORIGINAL failure. The retry's own error is a
@@ -159,7 +159,7 @@ impl AIProviderTrait for GroqProvider {
 
         // The same guard Anthropic needs, as a backstop here. Groq's API rejects
         // an uncalled forced tool, so this should be unreachable on the primary
-        // path — but the json_object retry above returns through here too, and a
+        // path — but the plain retry above returns through here too, and a
         // non-JSON answer must not be handed back as if it were structured.
         if crate::providers::structured_output::structured_output_missing(
             &response,
@@ -284,7 +284,7 @@ impl AIProviderTrait for GroqProvider {
                         }),
                     ])));
                 }
-                let retry = Self::build_chat_request(&as_json_object_request(&request), true);
+                let retry = Self::build_chat_request(&as_plain_request(&request), true);
                 match self.send_api_request(&retry).await {
                     Ok(resp) => resp,
                     Err(_) => return Err(ProviderError::RequestFailed(msg.clone())),
@@ -416,4 +416,29 @@ fn parse_groq_chunk(data: &str) -> Vec<Result<StreamChunk>> {
     }
 
     chunks
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+    use crate::types::{JsonSchemaSpec, ResponseFormat};
+
+    #[test]
+    fn plain_retry_drops_response_format_and_never_json_object() {
+        let mut req = CompletionRequest::new("m".to_string(), vec![Message::user("hi")]);
+        req.response_format = Some(ResponseFormat::JsonSchema {
+            schema: JsonSchemaSpec {
+                name: Some("x".to_string()),
+                schema: serde_json::json!({"type": "object"}),
+                strict: false,
+            },
+        });
+        let retry = as_plain_request(&req);
+        assert!(retry.response_format.is_none());
+        let built = GroqProvider::build_chat_request(&retry, false);
+        let body = serde_json::to_string(&built).unwrap();
+        assert!(!body.contains("json_object"));
+        assert!(!body.contains("response_format"));
+        assert!(built.tool_choice.is_none());
+    }
 }
