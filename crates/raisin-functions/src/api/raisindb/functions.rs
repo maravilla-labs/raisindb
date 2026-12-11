@@ -34,12 +34,13 @@ impl RaisinFunctionApi {
             raisin_error::Error::Validation("Function call callback not configured".to_string())
         })?;
 
-        callback(
-            function_path.to_string(),
-            arguments,
-            self.context.caller.clone(),
-        )
-        .await
+        // The nested caller is built HERE, where the calling function's own
+        // node path is known (set by the executor, never read from input).
+        let nested = crate::types::FunctionCaller::for_nested_call_from(
+            self.context.caller.as_ref(),
+            self.context.function_path.as_deref(),
+        );
+        callback(function_path.to_string(), arguments, Some(nested)).await
     }
 
     pub(crate) async fn impl_flow_run(&self, flow_path: &str, input: Value) -> Result<Value> {
