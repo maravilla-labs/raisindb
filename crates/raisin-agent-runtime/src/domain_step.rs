@@ -230,6 +230,7 @@ impl AgentRunService {
         run: &RunId,
         reducer: &dyn DomainReducer,
     ) -> Result<bool, ServiceError> {
+        let mut conflicts = 0;
         loop {
             let rec = self
                 .store
@@ -288,6 +289,16 @@ impl AgentRunService {
             match committed {
                 Ok(()) => {}
                 Err(crate::store::StoreError::FinalizeFenced) => return Ok(false),
+                // A hand-back or control committed the record between the
+                // load and the commit. Reload: if the run is finalized by now
+                // this returns true; a persistent conflict is left to the
+                // sweeper (`scan_unfinalized`), never an error.
+                Err(crate::store::StoreError::VersionConflict { .. }) => {
+                    conflicts += 1;
+                    if conflicts > 5 {
+                        return Ok(false);
+                    }
+                }
                 Err(e) => return Err(e.into()),
             }
         }

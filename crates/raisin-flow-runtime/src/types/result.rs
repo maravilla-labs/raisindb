@@ -174,6 +174,24 @@ impl FlowError {
     pub fn is_infrastructural(&self) -> bool {
         matches!(self, FlowError::VersionConflict)
     }
+
+    /// Whether retrying the same step can never succeed.
+    ///
+    /// A refusal of identity, permission or configuration is decided by the
+    /// definition and the installation, not by timing: running the step again
+    /// only repeats the refusal and delays the failure. The retry budget is
+    /// for transient failures (provider, network, timeouts).
+    pub fn is_permanent(&self) -> bool {
+        matches!(
+            self,
+            FlowError::PermissionDenied(_)
+                | FlowError::SecurityViolation(_)
+                | FlowError::InvalidDefinition(_)
+                | FlowError::InvalidNodeConfiguration(_)
+                | FlowError::MissingProperty(_)
+                | FlowError::NotSupported(_)
+        )
+    }
 }
 
 impl From<serde_json::Error> for FlowError {
@@ -184,3 +202,18 @@ impl From<serde_json::Error> for FlowError {
 
 /// Result type for flow operations
 pub type FlowResult<T> = Result<T, FlowError>;
+
+#[cfg(test)]
+mod tests {
+    use super::FlowError;
+
+    #[test]
+    fn refusals_are_permanent_and_transient_failures_are_not() {
+        assert!(FlowError::PermissionDenied("x".into()).is_permanent());
+        assert!(FlowError::InvalidNodeConfiguration("x".into()).is_permanent());
+        assert!(FlowError::MissingProperty("x".into()).is_permanent());
+        assert!(!FlowError::AIProvider("503".into()).is_permanent());
+        assert!(!FlowError::TimeoutExceeded { duration_ms: 1 }.is_permanent());
+        assert!(!FlowError::FunctionExecution("x".into()).is_permanent());
+    }
+}
