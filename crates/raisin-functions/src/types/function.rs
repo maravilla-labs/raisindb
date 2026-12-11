@@ -198,6 +198,15 @@ pub struct FunctionMetadata {
     #[serde(default)]
     pub execution_context: FunctionExecutionContext,
 
+    /// The node says `execution: isolated`: the function runs ONLY under
+    /// `ExecutionPolicy::Isolated` (`raisin.functions.callPure`) and never
+    /// otherwise. Enforced by `FunctionExecutor::execute`, the one choke point
+    /// every transport, trigger and flow passes. Fails closed: a metadata
+    /// builder that forgets to set it leaves an isolated node unmarked, so
+    /// every builder that reads a node MUST set it (see `extract_isolated`).
+    #[serde(default)]
+    pub isolated: bool,
+
     /// Function version (incremented on updates)
     #[serde(default = "default_version")]
     pub version: u32,
@@ -280,6 +289,7 @@ impl FunctionMetadata {
             language,
             execution_mode: ExecutionMode::default(),
             execution_context: FunctionExecutionContext::default(),
+            isolated: false,
             version: 1,
             enabled: true,
             entry_file: "index.js:handler".to_string(),

@@ -843,10 +843,7 @@ mod flow_scope_tests {
 
 /// Whether a function node is marked `execution: isolated`.
 pub(crate) fn is_isolated_node(node: &raisin_models::nodes::Node) -> bool {
-    matches!(
-        node.properties.get("execution"),
-        Some(PropertyValue::String(v)) if v == "isolated"
-    )
+    code_loader::extract_isolated(node)
 }
 
 #[cfg(test)]

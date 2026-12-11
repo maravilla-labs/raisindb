@@ -53,6 +53,24 @@ impl FunctionExecutor {
         context: ExecutionContext,
         api: Arc<dyn FunctionApi>,
     ) -> Result<ExecutionResult> {
+        // The ONE gate for isolated execution. Every transport (HTTP invoke,
+        // webhook, MCP, WS invoke and SQL, triggers, flows, nested calls)
+        // reaches a runtime through this method, so an `execution: isolated`
+        // function runs only under the Isolated policy that `callPure` sets,
+        // and the Isolated policy runs only such a function.
+        let isolated_policy = context.policy == crate::types::ExecutionPolicy::Isolated;
+        if function.metadata.isolated && !isolated_policy {
+            return Err(raisin_error::Error::Validation(format!(
+                "Function '{}' is isolated (execution: isolated): it runs only through raisin.functions.callPure",
+                function.metadata.name
+            )));
+        }
+        if isolated_policy && !function.metadata.isolated {
+            return Err(raisin_error::Error::Validation(format!(
+                "raisin.functions.callPure refuses '{}': the function is not marked execution: isolated",
+                function.metadata.name
+            )));
+        }
         let runtime = self
             .runtimes
             .get(function.metadata.language)
@@ -107,5 +125,62 @@ impl FunctionExecutor {
 impl Default for FunctionExecutor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod isolated_gate_tests {
+    use super::*;
+    use crate::api::MockFunctionApi;
+    use crate::types::{ExecutionPolicy, FunctionCode, FunctionLanguage, FunctionMetadata};
+
+    fn function(isolated: bool) -> LoadedFunction {
+        let mut metadata = FunctionMetadata::new("gate".to_string(), FunctionLanguage::JavaScript);
+        metadata.isolated = isolated;
+        LoadedFunction::new(
+            metadata,
+            FunctionCode::from("function handler(input) { return { ok: true }; }"),
+            "/gate".to_string(),
+            "id".to_string(),
+            "functions".to_string(),
+        )
+    }
+
+    async fn run(isolated: bool, policy: ExecutionPolicy) -> Result<ExecutionResult> {
+        let ctx = ExecutionContext::new("t", "r", "main", "u").with_policy(policy);
+        FunctionExecutor::new()
+            .execute(
+                &function(isolated),
+                ctx,
+                Arc::new(MockFunctionApi::new(serde_json::json!({}))),
+            )
+            .await
+    }
+
+    /// Every transport (WS invoke, webhook, HTTP invoke, MCP, triggers, flows)
+    /// executes through this method with the Standard policy: an isolated
+    /// function is refused for all of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_function_is_refused_under_any_other_policy() {
+        for policy in [ExecutionPolicy::Standard, ExecutionPolicy::Deterministic] {
+            let err = run(true, policy).await.unwrap_err();
+            assert!(err
+                .to_string()
+                .contains("only through raisin.functions.callPure"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn callpure_refuses_a_function_that_is_not_marked() {
+        let err = run(false, ExecutionPolicy::Isolated).await.unwrap_err();
+        assert!(err.to_string().contains("not marked execution: isolated"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_function_runs_under_the_isolated_policy_and_an_ordinary_one_as_usual() {
+        let r = run(true, ExecutionPolicy::Isolated).await.unwrap();
+        assert!(r.success, "{r:?}");
+        let r = run(false, ExecutionPolicy::Standard).await.unwrap();
+        assert!(r.success, "{r:?}");
     }
 }
