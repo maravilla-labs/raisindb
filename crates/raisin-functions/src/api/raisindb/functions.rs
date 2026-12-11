@@ -38,7 +38,10 @@ impl RaisinFunctionApi {
         // node path is known (set by the executor, never read from input).
         let nested = crate::types::FunctionCaller::for_nested_call_from(
             self.context.caller.as_ref(),
-            self.context.function_path.as_deref(),
+            self.context
+                .function_path
+                .as_deref()
+                .or_else(|| self.bound_function_path.get().map(String::as_str)),
         );
         callback(function_path.to_string(), arguments, Some(nested), false).await
     }

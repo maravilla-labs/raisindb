@@ -102,6 +102,9 @@ pub struct RaisinFunctionApi {
     system_reads: bool,
     /// Captured logs
     pub(crate) logs: Arc<Mutex<Vec<LogEntry>>>,
+    /// The function node this API runs for, bound by the executor when the
+    /// context was built without it (see `FunctionApi::bind_function_path`).
+    pub(crate) bound_function_path: std::sync::OnceLock<String>,
 }
 
 impl RaisinFunctionApi {
@@ -125,6 +128,7 @@ impl RaisinFunctionApi {
             callbacks,
             system_reads: false,
             logs: Arc::new(Mutex::new(Vec::new())),
+            bound_function_path: std::sync::OnceLock::new(),
         }
     }
 
@@ -457,6 +461,10 @@ impl FunctionApi for RaisinFunctionApi {
 
     async fn function_call(&self, function_path: &str, arguments: Value) -> Result<Value> {
         self.impl_function_call(function_path, arguments).await
+    }
+
+    fn bind_function_path(&self, function_path: &str) {
+        let _ = self.bound_function_path.set(function_path.to_string());
     }
 
     async fn function_call_pure(&self, function_path: &str, arguments: Value) -> Result<Value> {

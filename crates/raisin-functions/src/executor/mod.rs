@@ -71,6 +71,10 @@ impl FunctionExecutor {
                 function.metadata.name
             )));
         }
+        // Name the function to the API, for transports that built it without
+        // the node path (first path wins; the job executor already set it).
+        api.bind_function_path(&function.path);
+
         let runtime = self
             .runtimes
             .get(function.metadata.language)
@@ -182,5 +186,57 @@ mod isolated_gate_tests {
         assert!(r.success, "{r:?}");
         let r = run(false, ExecutionPolicy::Standard).await.unwrap();
         assert!(r.success, "{r:?}");
+    }
+}
+
+#[cfg(test)]
+mod caller_function_tests {
+    use super::*;
+    use crate::api::{RaisinFunctionApi, RaisinFunctionApiCallbacks};
+    use crate::types::{FunctionCode, FunctionMetadata, NetworkPolicy};
+    use std::sync::Mutex;
+
+    /// A WebAssembly function executed by a transport that built its API
+    /// without the node path (HTTP/WS invoke, webhook, MCP): a nested call it
+    /// makes still names it as `caller_function`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wasm_caller_is_named_to_the_function_it_calls() {
+        let seen: Arc<Mutex<Option<crate::types::FunctionCaller>>> = Arc::new(Mutex::new(None));
+        let sink = seen.clone();
+        let callbacks = RaisinFunctionApiCallbacks::default().with_function_call(Arc::new(
+            move |_path, _args, caller, _isolated| {
+                *sink.lock().unwrap() = caller;
+                Box::pin(async { Ok(serde_json::json!({})) })
+            },
+        ));
+        // The context a transport builds: no `function_path`.
+        let ctx = ExecutionContext::new("t", "r", "main", "u");
+        assert!(ctx.function_path.is_none());
+        let api = Arc::new(RaisinFunctionApi::new(
+            ctx.clone(),
+            NetworkPolicy::default(),
+            callbacks,
+        ));
+        let function = LoadedFunction::new(
+            FunctionMetadata::wasm("rust-fn").with_entry_file("default"),
+            FunctionCode::from(include_bytes!("../runtime/wasm/fixtures/echo.wasm").to_vec()),
+            "/lib/studio/commerce/place-order".to_string(),
+            "id".to_string(),
+            "functions".to_string(),
+        );
+        // Whether the fixture itself succeeds is beside the point: the path
+        // is bound before any runtime runs.
+        let _ = FunctionExecutor::new()
+            .execute(&function, ctx, api.clone())
+            .await;
+        api.function_call("/lib/studio/other", serde_json::json!({}))
+            .await
+            .unwrap();
+        let caller = seen.lock().unwrap().clone().expect("callback saw a caller");
+        assert_eq!(
+            caller.caller_function.as_deref(),
+            Some("/lib/studio/commerce/place-order")
+        );
+        assert!(caller.nested);
     }
 }

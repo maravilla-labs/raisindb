@@ -377,6 +377,14 @@ pub trait FunctionApi: Send + Sync {
     /// Call another function directly (function-to-function calls)
     async fn function_call(&self, function_path: &str, arguments: Value) -> Result<Value>;
 
+    /// Tell the API which function node it runs for. The executor calls this
+    /// for every execution (`FunctionExecutor::execute`), whatever the
+    /// transport built the API: HTTP/WS invoke, webhook and MCP build theirs
+    /// without the node path, and a nested `raisin.functions.call` would then
+    /// name no calling function (`context.caller.caller_function`), for a
+    /// WebAssembly caller as for any other. The first path bound wins.
+    fn bind_function_path(&self, _function_path: &str) {}
+
     /// Call an ISOLATED function (`execution: isolated` on its node) with no
     /// identity and no host calls at all (`raisin.functions.callPure`). The
     /// callee sees nothing but `arguments`.
