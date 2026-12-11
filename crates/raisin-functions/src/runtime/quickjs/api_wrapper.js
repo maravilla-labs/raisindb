@@ -653,6 +653,12 @@ globalThis.raisin = {
         call: (functionPath, args) => {
             const r = __call('functions_call', [functionPath, args]);
             return __isErr(r) ? { error: r.message } : r;
+        },
+        // Call an ISOLATED function (node flag `execution: isolated`): it runs
+        // with no identity and no host calls, and sees only `args`.
+        callPure: (functionPath, args) => {
+            const r = __call('functions_call_pure', [functionPath, args]);
+            return __isErr(r) ? { error: r.message } : r;
         }
     },
     flows: {

@@ -377,6 +377,11 @@ pub trait FunctionApi: Send + Sync {
     /// Call another function directly (function-to-function calls)
     async fn function_call(&self, function_path: &str, arguments: Value) -> Result<Value>;
 
+    /// Call an ISOLATED function (`execution: isolated` on its node) with no
+    /// identity and no host calls at all (`raisin.functions.callPure`). The
+    /// callee sees nothing but `arguments`.
+    async fn function_call_pure(&self, function_path: &str, arguments: Value) -> Result<Value>;
+
     // ========== Flow Operations ==========
 
     /// Start a `raisin:Flow` by path (fire-and-forget).

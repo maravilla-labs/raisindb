@@ -343,22 +343,32 @@ impl FunctionExecutionHandler {
             .metadata
             .get(crate::jobs::NESTED_CALLER_KEY)
             .cloned();
+        // Set only by `raisin.functions.callPure`; nothing a caller supplied
+        // can produce it.
+        let isolated_call = context
+            .metadata
+            .get(crate::jobs::ISOLATED_CALL_KEY)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let start = std::time::Instant::now();
-        let result = crate::jobs::NESTED_CALLER
+        let result = crate::jobs::ISOLATED_CALL
             .scope(
-                nested_caller,
-                crate::jobs::FLOW_RUN.scope(
-                    flow_run,
-                    executor(
-                        function_path.clone(),
-                        execution_id.clone(),
-                        input,
-                        context.tenant_id.clone(),
-                        context.repo_id.clone(),
-                        context.branch.clone(),
-                        FUNCTIONS_WORKSPACE.to_string(),
-                        auth_context,
-                        log_emitter,
+                isolated_call,
+                crate::jobs::NESTED_CALLER.scope(
+                    nested_caller,
+                    crate::jobs::FLOW_RUN.scope(
+                        flow_run,
+                        executor(
+                            function_path.clone(),
+                            execution_id.clone(),
+                            input,
+                            context.tenant_id.clone(),
+                            context.repo_id.clone(),
+                            context.branch.clone(),
+                            FUNCTIONS_WORKSPACE.to_string(),
+                            auth_context,
+                            log_emitter,
+                        ),
                     ),
                 ),
             )

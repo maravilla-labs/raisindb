@@ -378,6 +378,11 @@ func (FunctionsAPI) Call(functionPath string, arguments any) (json.RawMessage, e
 	return callJSON("functions_call", []any{functionPath, arguments})
 }
 
+// CallPure calls the RaisinDB registry method "functions_call_pure".
+func (FunctionsAPI) CallPure(functionPath string, arguments any) (json.RawMessage, error) {
+	return callJSON("functions_call_pure", []any{functionPath, arguments})
+}
+
 // Execute calls the RaisinDB registry method "functions_execute".
 func (FunctionsAPI) Execute(functionPath string, arguments any, context any) (json.RawMessage, error) {
 	return callJSON("functions_execute", []any{functionPath, arguments, context})

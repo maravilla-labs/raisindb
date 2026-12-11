@@ -2479,7 +2479,7 @@ async fn test_raisin_api_surface_snapshot() {
             "listProviders",
         ],
     );
-    expect("functions", vec!["call", "execute"]);
+    expect("functions", vec!["call", "callPure", "execute"]);
     expect("flows", vec!["run"]);
     // Only the two zone methods: the rest of date lives on the native Date.
     expect("date", vec!["fromZone", "toZone"]);

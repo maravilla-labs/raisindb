@@ -617,6 +617,10 @@ impl FunctionApi for MockFunctionApi {
         )
     }
 
+    async fn function_call_pure(&self, function_path: &str, arguments: Value) -> Result<Value> {
+        self.function_call(function_path, arguments).await
+    }
+
     // ========== Transaction Operations ==========
 
     async fn tx_begin(&self) -> Result<String> {

@@ -83,6 +83,7 @@ where
                 &tenant,
                 &repo,
                 &branch,
+                false,
                 None,
             )
             .await;
@@ -174,7 +175,7 @@ pub fn create_function_call(
     repo_id: String,
     branch: String,
 ) -> FunctionCallCallback {
-    Arc::new(move |function_path, arguments, parent_caller| {
+    Arc::new(move |function_path, arguments, parent_caller, isolated| {
         let job_registry = job_registry.clone();
         let job_data_store = job_data_store.clone();
         let tenant = tenant_id.clone();
@@ -190,6 +191,18 @@ pub fn create_function_call(
                 "Executing function call"
             );
 
+            // An isolated callee is handed no identity of any kind.
+            let nested = if isolated {
+                None
+            } else {
+                Some(match parent_caller {
+                    // Already marked nested (and naming its calling function)
+                    // by the API; do not rebuild it and lose that.
+                    Some(c) if c.nested => c,
+                    other => crate::types::FunctionCaller::for_nested_call(other.as_ref()),
+                })
+            };
+
             // Execute function via job system (same as function_execute, but no status updates)
             execute_function_job(
                 &job_registry,
@@ -200,12 +213,8 @@ pub fn create_function_call(
                 &tenant,
                 &repo,
                 &branch,
-                Some(&match parent_caller {
-                    // Already marked nested (and naming its calling function)
-                    // by the API; do not rebuild it and lose that.
-                    Some(c) if c.nested => c,
-                    other => crate::types::FunctionCaller::for_nested_call(other.as_ref()),
-                }),
+                isolated,
+                nested.as_ref(),
             )
             .await
         })
@@ -327,6 +336,7 @@ async fn execute_function_job(
     tenant_id: &str,
     repo_id: &str,
     branch: &str,
+    isolated: bool,
     nested_caller: Option<&crate::types::FunctionCaller>,
 ) -> Result<Value> {
     // Normalize function path: ensure leading slash for storage lookup
@@ -346,6 +356,15 @@ async fn execute_function_job(
         if let Ok(v) = serde_json::to_value(caller) {
             metadata.insert(raisin_rocksdb::NESTED_CALLER_KEY.to_string(), v);
         }
+    }
+
+    // Written here (server side) and nowhere a client can reach: the callee
+    // runs ISOLATED (no identity, no host calls).
+    if isolated {
+        metadata.insert(
+            raisin_rocksdb::ISOLATED_CALL_KEY.to_string(),
+            Value::Bool(true),
+        );
     }
 
     let context = JobContext {

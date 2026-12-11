@@ -152,6 +152,43 @@ async fn a_pure_function_is_refused(lang: Lang) {
     );
 }
 
+/// An isolated JavaScript function: its `raisin.*` bridges are refused, while
+/// the ordinary clock keeps running (unlike a deterministic call). `fetch` is
+/// gated by the same `allows_host_calls` switch as the bridges (see
+/// `quickjs/environment.rs`), so it is not registered either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn js_isolated_has_no_bridges_but_a_real_clock() {
+    const SRC: &str = r#"
+    function handler(input) {
+        const sql = raisin.sql.query('SELECT 1', []);
+        return { sql: sql && sql.error ? sql.error : JSON.stringify(sql), now: Date.now() };
+    }
+    "#;
+    let api = Arc::new(MockFunctionApi::new(serde_json::json!({})));
+    let context = ExecutionContext::new("tenant1", "repo1", "main", "test-user")
+        .with_execution_id(unique("isolated-js"))
+        .with_policy(ExecutionPolicy::Isolated)
+        .with_input(serde_json::json!({}));
+    let result = QuickJsRuntime::new()
+        .execute(
+            &FunctionCode::from(SRC),
+            "handler",
+            context,
+            &FunctionMetadata::javascript("isolated").with_resource_limits(limits(5_000)),
+            api,
+            HashMap::new(),
+        )
+        .await
+        .expect("the runtime itself must not fail");
+    let out = result.output.expect("the function returns an object");
+    let sql = out["sql"].as_str().unwrap();
+    assert!(sql.contains(ExecutionPolicy::HOST_DENIED), "sql: {sql}");
+    assert!(
+        out["now"].as_i64().unwrap() > 1_000_000_000_000,
+        "a real clock"
+    );
+}
+
 fn unique(what: &str) -> String {
     format!("contract-{what}-{}", nanoid::nanoid!(8))
 }

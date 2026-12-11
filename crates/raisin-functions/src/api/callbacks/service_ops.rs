@@ -407,6 +407,7 @@ pub type FunctionCallCallback = Arc<
             String,                               // function_path (e.g., "/lib/stewardship/is-steward-of")
             Value,                                // arguments
             Option<crate::types::FunctionCaller>, // the calling run's `context.caller`, handed on to the callee
+            bool, // isolated: run the callee under `ExecutionPolicy::Isolated` with no identity (`raisin.functions.callPure`)
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
         + Send
         + Sync,

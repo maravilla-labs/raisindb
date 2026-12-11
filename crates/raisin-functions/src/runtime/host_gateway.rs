@@ -333,6 +333,49 @@ mod tests {
         assert_eq!(env["error_class"], "denied");
     }
 
+    /// An ISOLATED call reaches NOTHING: not the named bridges (node, sql,
+    /// secrets, email, http), not any other registry method, and not a plugin
+    /// method. Each is refused with the same `HOST_DENIED` text.
+    #[tokio::test]
+    async fn an_isolated_call_reaches_no_host_bridge() {
+        let gw = HostGateway::new(api(), ExecutionPolicy::Isolated);
+        for method in [
+            "nodes_get",
+            "sql_query",
+            "secrets_get",
+            "email_send",
+            "http_request",
+        ] {
+            let e = gw.call_json(method, "[]").await.unwrap_err();
+            assert_eq!(e.class, HostErrorClass::Denied, "{method}");
+            assert_eq!(
+                e.message,
+                format!("{}: {method}", ExecutionPolicy::HOST_DENIED)
+            );
+        }
+        for method in registry().all_internal_names() {
+            let e = gw.call_json(method, "[]").await.unwrap_err();
+            assert_eq!(e.class, HostErrorClass::Denied, "{method}");
+            let e = gw.call(method, vec![]).await.map(|_| ()).unwrap_err();
+            assert_eq!(e.class, HostErrorClass::Denied, "{method}");
+        }
+        let e = gw
+            .plugin_call("acme_do_thing", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.class, HostErrorClass::Denied);
+        assert!(e.message.starts_with(ExecutionPolicy::HOST_DENIED));
+    }
+
+    #[test]
+    fn isolated_denies_host_calls_but_is_not_deterministic() {
+        assert!(!ExecutionPolicy::Isolated.allows_host_calls());
+        assert!(!ExecutionPolicy::Isolated.is_deterministic());
+        assert!(ExecutionPolicy::Deterministic.is_deterministic());
+        assert!(!ExecutionPolicy::Deterministic.allows_host_calls());
+        assert!(ExecutionPolicy::Standard.allows_host_calls());
+    }
+
     #[tokio::test]
     async fn unknown_methods_and_bad_arguments_keep_their_messages() {
         let gw = HostGateway::new(api(), ExecutionPolicy::Standard);

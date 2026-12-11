@@ -383,6 +383,11 @@ export namespace functions {
     return call("functions_call", argsOf([jsonString(functionPath), arguments]));
   }
 
+  /** `raisin.functions.callPure` — registry method `functions_call_pure`. Returns raw JSON. */
+  export function callPure(functionPath: string, arguments: string): string {
+    return call("functions_call_pure", argsOf([jsonString(functionPath), arguments]));
+  }
+
   /** `raisin.functions.execute` — registry method `functions_execute`. Returns raw JSON. */
   export function execute(functionPath: string, arguments: string, context: string): string {
     return call("functions_execute", argsOf([jsonString(functionPath), arguments, context]));

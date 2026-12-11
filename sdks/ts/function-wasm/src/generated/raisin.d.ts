@@ -104,6 +104,7 @@ declare namespace raisin {
 
   namespace functions {
     function call(functionPath: string, arguments: any): Promise<any>;
+    function callPure(functionPath: string, arguments: any): Promise<any>;
     function execute(functionPath: string, arguments: any, context: any): Promise<any>;
   }
 
