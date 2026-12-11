@@ -142,7 +142,7 @@ impl FunctionRuntime for WasmRuntime {
         // through `raisin.*` and nothing else.
         // A deterministic call gets frozen clocks and fixed entropy instead,
         // and its host calls are refused (see `purity`).
-        let wasi = if context.policy.allows_host_calls() {
+        let wasi = if !context.policy.is_deterministic() {
             WasiCtxBuilder::new()
                 .stdout(stdout.clone())
                 .stderr(stderr.clone())

@@ -159,28 +159,38 @@ where
             c.nested = true;
             c
         });
-    raisin_rocksdb::NESTED_CALLER
-        .scope(
-            None,
-            raisin_rocksdb::FLOW_RUN.scope(
-                None,
-                execute_function_in_scope(
-                    deps,
-                    config,
-                    function_path,
-                    execution_id,
-                    input,
-                    tenant_id,
-                    repo_id,
-                    branch,
-                    workspace,
-                    auth_context,
-                    log_emitter,
-                    flow,
-                    nested_caller,
-                ),
-            ),
-        )
+    // Set only by the job handler of a `raisin.functions.callPure` job; reset
+    // for whatever this function calls in turn.
+    let isolated_call = raisin_rocksdb::ISOLATED_CALL
+        .try_with(|i| *i)
+        .unwrap_or(false);
+    raisin_rocksdb::ISOLATED_CALL
+        .scope(false, async {
+            raisin_rocksdb::NESTED_CALLER
+                .scope(
+                    None,
+                    raisin_rocksdb::FLOW_RUN.scope(
+                        None,
+                        execute_function_in_scope(
+                            deps,
+                            config,
+                            function_path,
+                            execution_id,
+                            input,
+                            tenant_id,
+                            repo_id,
+                            branch,
+                            workspace,
+                            auth_context,
+                            log_emitter,
+                            flow,
+                            nested_caller,
+                            isolated_call,
+                        ),
+                    ),
+                )
+                .await
+        })
         .await
 }
 
@@ -199,6 +209,7 @@ async fn execute_function_in_scope<S, B>(
     log_emitter: Option<raisin_storage::LogEmitter>,
     flow: Option<raisin_rocksdb::FlowRunContext>,
     nested_caller: Option<FunctionCaller>,
+    isolated_call: bool,
 ) -> Result<FunctionExecutionResult>
 where
     S: Storage + TransactionalStorage + 'static,
@@ -223,6 +234,30 @@ where
         function_path,
     )
     .await?;
+
+    // 1a. Isolated execution. A node marked `execution: isolated` runs ONLY
+    // through `raisin.functions.callPure`, and `callPure` runs ONLY such a
+    // node. Both directions are enforced here, the one point every invocation
+    // path (HTTP, WS, MCP, triggers, flows, nested calls) funnels through, so
+    // neither a direct invoke of an isolated function nor a `callPure` of an
+    // ordinary one can slip past. An isolated call gets no identity, no caller,
+    // no flow and no admin escalation, whatever the node or the job carried.
+    let node_isolated = is_isolated_node(&func_node);
+    if node_isolated && !isolated_call {
+        return Err(raisin_error::Error::Validation(format!(
+            "Function '{function_path}' is isolated (execution: isolated): it runs only through raisin.functions.callPure"
+        )));
+    }
+    if isolated_call && !node_isolated {
+        return Err(raisin_error::Error::Validation(format!(
+            "raisin.functions.callPure refuses '{function_path}': the function is not marked execution: isolated"
+        )));
+    }
+    let (auth_context, nested_caller, flow) = if isolated_call {
+        (None, None, None)
+    } else {
+        (auth_context, nested_caller, flow)
+    };
 
     // 1b. Remote MCP proxy: no code to load, no runtime to spin up.
     //
@@ -280,6 +315,8 @@ where
     let caller = nested_caller
         .unwrap_or_else(|| crate::types::FunctionCaller::from_auth(auth_context.as_ref()));
     let auth_context = match metadata.execution_context {
+        // An isolated call never takes an identity, not even the system's.
+        _ if isolated_call => None,
         crate::types::FunctionExecutionContext::System => {
             let system = AuthContext::system();
             Some(match auth_context.and_then(|a| a.agent) {
@@ -347,14 +384,15 @@ where
     });
 
     // Check if function requires admin escalation (from function metadata)
-    let requires_admin = func_node
-        .properties
-        .get("requiresAdmin")
-        .and_then(|v| match v {
-            PropertyValue::Boolean(b) => Some(*b),
-            _ => None,
-        })
-        .unwrap_or(false);
+    let requires_admin = !isolated_call
+        && func_node
+            .properties
+            .get("requiresAdmin")
+            .and_then(|v| match v {
+                PropertyValue::Boolean(b) => Some(*b),
+                _ => None,
+            })
+            .unwrap_or(false);
 
     let mut api_callbacks = callbacks::create_production_callbacks(
         deps_arc,
@@ -401,6 +439,11 @@ where
     // itself observed. One invoke, two ids, and no way to join a log line to a
     // response.
     let mut exec_context = ExecutionContext::new(tenant_id, repo_id, branch, actor)
+        .with_policy(if isolated_call {
+            crate::types::ExecutionPolicy::Isolated
+        } else {
+            crate::types::ExecutionPolicy::Standard
+        })
         .with_execution_id(execution_id)
         .with_workspace(workspace)
         .with_input(input)
@@ -795,5 +838,36 @@ mod flow_scope_tests {
                     .await;
             })
             .await;
+    }
+}
+
+/// Whether a function node is marked `execution: isolated`.
+pub(crate) fn is_isolated_node(node: &raisin_models::nodes::Node) -> bool {
+    matches!(
+        node.properties.get("execution"),
+        Some(PropertyValue::String(v)) if v == "isolated"
+    )
+}
+
+#[cfg(test)]
+mod isolated_tests {
+    use super::*;
+    use raisin_models::nodes::Node;
+
+    fn node(execution: Option<&str>) -> Node {
+        let mut n = Node::default();
+        if let Some(v) = execution {
+            n.properties
+                .insert("execution".into(), PropertyValue::String(v.into()));
+        }
+        n
+    }
+
+    #[test]
+    fn only_execution_isolated_marks_a_node() {
+        assert!(is_isolated_node(&node(Some("isolated"))));
+        assert!(!is_isolated_node(&node(None)));
+        assert!(!is_isolated_node(&node(Some("pure"))));
+        assert!(!is_isolated_node(&node(Some("Isolated"))));
     }
 }

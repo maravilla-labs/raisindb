@@ -239,6 +239,11 @@ pub enum ExecutionPolicy {
     /// ambient nondeterminism: the clock reads the epoch and randomness is a
     /// fixed sequence, so the same input always yields the same output.
     Deterministic,
+    /// An ISOLATED call (`raisin.functions.callPure`): no host calls at all
+    /// (every `raisin.*` method, plugin method and `fetch` fails), no identity,
+    /// but the ordinary clock and randomness. The callee sees its input and
+    /// nothing else.
+    Isolated,
 }
 
 impl ExecutionPolicy {
@@ -249,6 +254,13 @@ impl ExecutionPolicy {
     /// Whether a `raisin.*` host call may reach the API.
     pub fn allows_host_calls(self) -> bool {
         matches!(self, Self::Standard)
+    }
+
+    /// Whether the call must also be free of ambient nondeterminism (frozen
+    /// clock, fixed randomness). `Isolated` keeps both: it only closes the
+    /// door to the host.
+    pub fn is_deterministic(self) -> bool {
+        matches!(self, Self::Deterministic)
     }
 }
 

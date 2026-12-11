@@ -79,5 +79,30 @@ pub fn methods() -> Vec<ApiMethodDescriptor> {
                 })
             },
         },
+        // functions.callPure(functionPath, arguments) - call an ISOLATED
+        // function: no identity, no host calls, only its input.
+        ApiMethodDescriptor {
+            internal_name: "functions_call_pure",
+            js_name: "callPure",
+            py_name: "call_pure",
+            category: "functions",
+            args: vec![
+                ArgSpec::new("functionPath", ArgType::String),
+                ArgSpec::new("arguments", ArgType::Json),
+            ],
+            return_type: ReturnType::Json,
+            invoker: |api: Arc<dyn FunctionApi>,
+                      args: Vec<Value>|
+             -> BoxFuture<'static, Result<InvokeResult>> {
+                Box::pin(async move {
+                    let mut parser = ArgParser::new(&args);
+                    let function_path = parser.string()?;
+                    let arguments = parser.json()?;
+
+                    let result = api.function_call_pure(&function_path, arguments).await?;
+                    Ok(InvokeResult::Json(result))
+                })
+            },
+        },
     ]
 }

@@ -459,6 +459,10 @@ impl FunctionApi for RaisinFunctionApi {
         self.impl_function_call(function_path, arguments).await
     }
 
+    async fn function_call_pure(&self, function_path: &str, arguments: Value) -> Result<Value> {
+        self.impl_function_call_pure(function_path, arguments).await
+    }
+
     // ========== Flow Operations ==========
 
     async fn flow_run(&self, flow_path: &str, input: Value) -> Result<Value> {

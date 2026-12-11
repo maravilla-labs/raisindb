@@ -40,7 +40,19 @@ impl RaisinFunctionApi {
             self.context.caller.as_ref(),
             self.context.function_path.as_deref(),
         );
-        callback(function_path.to_string(), arguments, Some(nested)).await
+        callback(function_path.to_string(), arguments, Some(nested), false).await
+    }
+
+    pub(crate) async fn impl_function_call_pure(
+        &self,
+        function_path: &str,
+        arguments: Value,
+    ) -> Result<Value> {
+        let callback = self.callbacks.function_call.as_ref().ok_or_else(|| {
+            raisin_error::Error::Validation("Function call callback not configured".to_string())
+        })?;
+        // No caller is handed on: the callee must not learn who is calling.
+        callback(function_path.to_string(), arguments, None, true).await
     }
 
     pub(crate) async fn impl_flow_run(&self, flow_path: &str, input: Value) -> Result<Value> {

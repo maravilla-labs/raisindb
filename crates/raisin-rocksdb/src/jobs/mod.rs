@@ -38,6 +38,12 @@ pub const FLOW_CONTEXT_KEY: &str = "flow_context";
 /// originating caller (marked `nested`) instead of an anonymous one.
 pub const NESTED_CALLER_KEY: &str = "nested_caller";
 
+/// `JobContext.metadata` key marking a job queued by
+/// `raisin.functions.callPure`: the callee runs ISOLATED (no identity, no host
+/// calls). Written ONLY by that callback; read by
+/// `handlers/function_execution.rs`, which installs it as [`ISOLATED_CALL`].
+pub const ISOLATED_CALL_KEY: &str = "isolated_call";
+
 /// The flow step that is executing the current function call.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FlowRunContext {
@@ -64,6 +70,13 @@ tokio::task_local! {
     /// else. `execute_function` takes it and re-scopes to `None`, so it never
     /// reaches a callee's own nested children except through the callback.
     pub static NESTED_CALLER: Option<serde_json::Value>;
+}
+
+tokio::task_local! {
+    /// True when the function-execution job handler is running a
+    /// `callPure` job. `execute_function` takes it and re-scopes to `false`,
+    /// so it never leaks to a function the callee itself calls.
+    pub static ISOLATED_CALL: bool;
 }
 
 pub mod activity;

@@ -86,6 +86,19 @@ properties:
       existing write-verb functions for this before relying on the new
       default.
 
+  - name: execution
+    type: String
+    required: false
+    title: Execution Mode
+    description: |
+      "isolated" marks a function that may run ONLY through
+      `raisin.functions.callPure(path, input)`: with no identity, no caller and
+      no host calls at all (no `raisin.*`, plugins, `fetch`), seeing nothing but
+      its input. A direct invoke, trigger or flow step on an isolated function
+      is refused, and `callPure` refuses a function that is not marked. Use it
+      for code that must not act with anybody's rights (scratch code, user
+      supplied transforms). Absent: an ordinary function.
+
   - name: requiresAdmin
     type: Boolean
     required: false
