@@ -40,6 +40,7 @@ import { inlineAttachments } from '../agent-shared/message-images.js';
 import { hasImageParts, withoutImageParts } from '../agent-shared/inline-images.js';
 import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateInstructions } from './context.js';
 import { runModelTurn } from './provider.js';
+import { capThought, showReasoning } from '../agent-shared/thoughts.js';
 import { shortenPriorRunResults, stripRunTags } from './context-prior.js';
 
 async function loadAgent(agentRef) {
@@ -182,6 +183,7 @@ export async function handler(input = {}) {
     }
 
     // 4. Provider request.
+    const reasoningShown = showReasoning(agentProps);
     const t0 = log.time();
     const maxTokens = Number(agentProps.max_output_tokens) > 0 ? Number(agentProps.max_output_tokens) : undefined;
     const request1 = (messages, { tools, stream }) => raisin.ai.completion({
@@ -193,6 +195,8 @@ export async function handler(input = {}) {
       stream,
       conversation_path: ctx.chatPath,
       conversation_channel: ctx.streamChannel || undefined,
+      // The runtime streams and returns provider reasoning only on this say-so.
+      show_reasoning: reasoningShown,
     });
     // A model that cannot read images must not end the turn: the same request
     // goes out once more with the images replaced by a note.
@@ -241,12 +245,15 @@ export async function handler(input = {}) {
       await createCostRecord(ctx.workspace, ctx.chatPath, node.path, {
         model: turn.model, usage: { input_tokens: turn.usage.input_tokens, output_tokens: turn.usage.output_tokens },
       }, agentProps.provider, log.since(t0));
-      if (agentProps.thinking_enabled && turn.thinking.length) {
+      // Saved only when this agent's reasoning may be shown (see showReasoning) and
+      // the model actually returned some. Capped so a runaway chain of thought
+      // cannot bloat the transcript.
+      if (reasoningShown && turn.thinking.length) {
         for (let i = 0; i < turn.thinking.length; i++) {
           // Best effort, and SYNCHRONOUS in the runtime: no `.catch` on its result.
           try {
             await raisin.nodes.create(ctx.workspace, node.path, {
-              name: `thought-${i}`, node_type: 'raisin:AIThought', properties: { content: turn.thinking[i], thought_type: 'reasoning' },
+              name: `thought-${i}`, node_type: 'raisin:AIThought', properties: { content: capThought(turn.thinking[i]), thought_type: 'reasoning' },
             });
           } catch (_) { /* a thought is decoration, never the turn */ }
         }

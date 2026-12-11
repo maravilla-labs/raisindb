@@ -1381,6 +1381,7 @@ mod skill_prompt_tests {
     #[test]
     fn the_envelope_carries_the_grant_only_when_there_is_one() {
         let response = || raisin_ai::types::CompletionResponse {
+            reasoning: None,
             message: Message::assistant("hi"),
             model: "m".into(),
             usage: None,

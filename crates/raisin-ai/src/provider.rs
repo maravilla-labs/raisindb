@@ -167,6 +167,7 @@ pub fn salvage_rejected_tool_call(
     );
 
     Some(CompletionResponse {
+        reasoning: None,
         message: Message::assistant("").with_tool_calls(vec![ToolCall {
             id: format!("salvaged_{}", uuid::Uuid::new_v4()),
             call_type: "function".to_string(),
@@ -264,6 +265,7 @@ pub async fn stream_complete_with_tool_repair(
             // chunk the consumer would have accumulated anyway.
             if let Some(salvaged) = salvage_rejected_tool_call(&request, &error) {
                 let chunk = StreamChunk {
+                    reasoning: None,
                     delta: String::new(),
                     tool_calls: salvaged.message.tool_calls.clone(),
                     usage: None,
@@ -539,6 +541,7 @@ mod tests {
     impl AIProviderTrait for MockProvider {
         async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse> {
             Ok(CompletionResponse {
+                reasoning: None,
                 message: Message::assistant("Mock response"),
                 model: request.model,
                 usage: None,
@@ -629,6 +632,7 @@ mod tests {
                 ));
             }
             Ok(CompletionResponse {
+                reasoning: None,
                 message: Message::assistant("repaired"),
                 model: request.model,
                 usage: None,

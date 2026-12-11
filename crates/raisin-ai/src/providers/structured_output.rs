@@ -225,6 +225,7 @@ mod tests {
         };
 
         let mut response = CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: String::new(),
@@ -264,6 +265,7 @@ mod tests {
         };
 
         let mut response = CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: String::new(),
@@ -307,6 +309,7 @@ mod tests {
     #[test]
     fn test_extract_noop_without_schema() {
         let mut response = CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: "Hello".to_string(),
@@ -335,6 +338,7 @@ mod tests {
         };
 
         let mut response = CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: String::new(),

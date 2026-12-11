@@ -140,6 +140,7 @@ impl AIProviderTrait for GeminiProvider {
         });
 
         Ok(CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content,
@@ -316,6 +317,7 @@ fn parse_gemini_chunk(data: &str, model: &str) -> Option<Result<StreamChunk>> {
             // so stream accumulation still captures token counts.
             return usage.map(|u| {
                 Ok(StreamChunk {
+                    reasoning: None,
                     delta: String::new(),
                     tool_calls: None,
                     usage: Some(u),
@@ -359,6 +361,7 @@ fn parse_gemini_chunk(data: &str, model: &str) -> Option<Result<StreamChunk>> {
     let is_final = usage.is_some() || stop_reason.is_some();
 
     Some(Ok(StreamChunk {
+        reasoning: None,
         delta: text_delta,
         tool_calls: if tool_calls.is_empty() {
             None

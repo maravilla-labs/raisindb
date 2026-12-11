@@ -322,6 +322,7 @@ fn test_extract_structured_output_moves_tool_call_to_content() {
     };
 
     let mut response = CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content: String::new(),
@@ -353,6 +354,7 @@ fn test_extract_structured_output_moves_tool_call_to_content() {
 #[test]
 fn test_extract_structured_output_noop_without_schema() {
     let mut response = CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content: "Hello".to_string(),
@@ -714,4 +716,39 @@ mod prose_instead_of_schema {
             .expect("no schema, no guard");
         assert!(r.message.content.starts_with("Sure!"));
     }
+}
+
+#[test]
+fn test_parse_sse_thinking_delta_becomes_reasoning() {
+    let sse = "\
+event: content_block_delta\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me see\"}}\n\
+\n\
+event: content_block_delta\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"abc\"}}\n\
+\n\
+event: content_block_delta\n\
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n";
+
+    let chunks = parse_anthropic_sse_events(sse);
+    assert_eq!(chunks.len(), 2);
+    let first = chunks[0].as_ref().unwrap();
+    assert_eq!(first.reasoning.as_deref(), Some("Let me see"));
+    assert_eq!(first.delta, "");
+    assert_eq!(chunks[1].as_ref().unwrap().delta, "Hi");
+}
+
+#[test]
+fn test_response_thinking_blocks_become_reasoning() {
+    let resp: AnthropicChatResponse = serde_json::from_str(
+        r#"{"id":"m1","model":"claude","role":"assistant","stop_reason":"end_turn",
+            "content":[{"type":"thinking","thinking":"step one","signature":"s"},
+                       {"type":"redacted_thinking","data":"x"},
+                       {"type":"text","text":"Answer"}],
+            "usage":{"input_tokens":1,"output_tokens":2}}"#,
+    )
+    .unwrap();
+    let out = super::trait_impl::parse_response(resp);
+    assert_eq!(out.reasoning.as_deref(), Some("step one"));
+    assert_eq!(out.message.content, "Answer");
 }

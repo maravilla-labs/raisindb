@@ -127,6 +127,14 @@ pub(super) enum AnthropicResponseContent {
         name: String,
         input: serde_json::Value,
     },
+    /// Extended thinking block.
+    Thinking {
+        #[serde(default)]
+        thinking: String,
+    },
+    /// `redacted_thinking` and any block type added later.
+    #[serde(other)]
+    Other,
 }
 
 /// Usage statistics from Anthropic.
@@ -208,6 +216,9 @@ pub(super) enum AnthropicStreamContentBlock {
 pub(super) enum AnthropicStreamDelta {
     TextDelta {
         text: String,
+    },
+    ThinkingDelta {
+        thinking: String,
     },
     InputJsonDelta {
         partial_json: String,

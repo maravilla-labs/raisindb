@@ -128,6 +128,17 @@ properties:
     default: true
     description: Show reasoning steps to user
 
+  - name: show_reasoning
+    title: Show Reasoning
+    type: boolean
+    required: false
+    description: |
+      Stream and save the model's reasoning in the chat. Unset: shown only when
+      Thinking Enabled is not off and the agent runs as the person
+      (execution_context "user"). Reasoning can quote what tools returned under the
+      agent's own identity, so an agent running as "agent" or "system" shows it only
+      when this is explicitly true.
+
   - name: execution_mode
     title: Task Execution Mode
     type: string

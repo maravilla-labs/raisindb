@@ -14,6 +14,11 @@ pub struct StreamChunk {
     #[serde(default)]
     pub delta: String,
 
+    /// Reasoning ("thinking") text delta for this chunk, when the provider streams it
+    /// separately from the answer (`reasoning_content`, `reasoning`, Anthropic `thinking_delta`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+
     /// Tool call deltas (incremental tool call data)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
@@ -36,6 +41,10 @@ pub struct StreamChunk {
 pub struct CompletionResponse {
     /// The generated message
     pub message: Message,
+
+    /// The model's reasoning ("thinking") for this response, when the provider returned it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
 
     /// The model that generated the response
     pub model: String,

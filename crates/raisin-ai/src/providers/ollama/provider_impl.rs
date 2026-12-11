@@ -187,6 +187,7 @@ impl AIProviderTrait for OllamaProvider {
         };
 
         Ok(CompletionResponse {
+            reasoning: None,
             message: Message {
                 role,
                 content,
@@ -442,6 +443,7 @@ pub(super) fn parse_ollama_ndjson(text: &str) -> Vec<Result<StreamChunk>> {
 
             if response.done {
                 Some(Ok(StreamChunk {
+                    reasoning: None,
                     delta,
                     tool_calls,
                     usage: Some(Usage {
@@ -462,6 +464,7 @@ pub(super) fn parse_ollama_ndjson(text: &str) -> Vec<Result<StreamChunk>> {
                 // and the conversation waited forever for a decision the model
                 // had already made.
                 Some(Ok(StreamChunk {
+                    reasoning: None,
                     delta,
                     tool_calls,
                     usage: None,

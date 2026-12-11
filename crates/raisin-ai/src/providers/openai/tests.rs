@@ -130,3 +130,17 @@ fn test_parse_sse_incomplete_carries_usage() {
     assert_eq!(c.stop_reason.as_deref(), Some("length"));
     assert_eq!(c.usage.as_ref().unwrap().total_tokens, 178);
 }
+
+#[test]
+fn test_parse_sse_reasoning_summary_delta() {
+    let sse = r#"data: {"type":"response.reasoning_summary_text.delta","delta":"Weighing options"}
+
+data: {"type":"response.output_text.delta","delta":"Done"}
+"#;
+    let chunks = parse_sse_events(sse);
+    assert_eq!(chunks.len(), 2);
+    let first = chunks[0].as_ref().unwrap();
+    assert_eq!(first.reasoning.as_deref(), Some("Weighing options"));
+    assert_eq!(first.delta, "");
+    assert_eq!(chunks[1].as_ref().unwrap().delta, "Done");
+}

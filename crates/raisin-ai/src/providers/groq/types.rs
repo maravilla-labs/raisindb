@@ -92,6 +92,12 @@ pub(super) struct GroqMessage {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Reasoning returned by a reasoning model (`reasoning_content` or `reasoning`);
+    /// response only, never serialized into a request.
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
 }
 
 /// One part of a multimodal Chat Completions message.
@@ -268,6 +274,11 @@ pub(super) struct GroqStreamChoice {
 pub(super) struct GroqStreamDelta {
     pub role: Option<String>,
     pub content: Option<String>,
+    /// Reasoning delta (`reasoning_content` on most providers, `reasoning` on Groq).
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
     pub tool_calls: Option<Vec<GroqStreamToolCall>>,
 }
 

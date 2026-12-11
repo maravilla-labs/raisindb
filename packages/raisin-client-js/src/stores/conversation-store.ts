@@ -62,6 +62,8 @@ export interface ConversationStoreSnapshot {
   isWaiting: boolean;
   /** Accumulated text from the current streaming response */
   streamingText: string;
+  /** Accumulated reasoning from the current streaming response (cleared with the text) */
+  streamingThought: string;
   /** Current error, if any */
   error: string | null;
   /** Tracks in-flight tool executions */
@@ -159,6 +161,7 @@ export class ConversationStore {
   private _isStreaming = false;
   private _isWaiting = false;
   private _streamingText = '';
+  private _streamingThought = '';
   private _error: string | null = null;
   private _activeToolCalls: ToolCallInfo[] = [];
   private _isLoading = false;
@@ -247,6 +250,7 @@ export class ConversationStore {
       isStreaming: this._isStreaming,
       isWaiting: this._isWaiting,
       streamingText: this._streamingText,
+      streamingThought: this._streamingThought,
       error: this._error,
       activeToolCalls: [...this._activeToolCalls],
       plans: projectPlansFromMessages(this._messages),
@@ -319,6 +323,7 @@ export class ConversationStore {
     this._isStreaming = true;
     this._isWaiting = false;
     this._streamingText = '';
+    this._streamingThought = '';
     this._activeToolCalls = [];
     this.resetStreamingTimer();
     this.startWatchdog();
@@ -623,12 +628,14 @@ export class ConversationStore {
 
       case 'thought_chunk':
         this.markStreamingActivity();
+        this._streamingThought += event.text;
         this.notify();
         break;
 
       case 'assistant_message':
         this._messages.push(event.message);
         this._streamingText = '';
+        this._streamingThought = '';
         this.notify();
         break;
 
@@ -738,6 +745,7 @@ export class ConversationStore {
         // isWaiting show a thinking indicator forever after a failure.
         this._isWaiting = false;
         this._streamingText = '';
+        this._streamingThought = '';
         this._activeToolCalls = [];
         this.clearStreamingTimer();
         this.stopWatchdog();
@@ -799,6 +807,7 @@ export class ConversationStore {
     this._isStreaming = true;
     this._isWaiting = false;
     this._streamingText = '';
+    this._streamingThought = '';
     this.resetStreamingTimer();
     this.startWatchdog();
   }
@@ -816,6 +825,7 @@ export class ConversationStore {
       });
     }
     this._streamingText = '';
+    this._streamingThought = '';
   }
 
   private lastMessageIsAssistant(): boolean {
@@ -988,6 +998,7 @@ export class ConversationStore {
     this._isStreaming = false;
     this._isWaiting = true;
     this._streamingText = '';
+    this._streamingThought = '';
     this.notify();
     // Reload to pick up any persisted state we missed
     this.silentReload().catch(() => {});

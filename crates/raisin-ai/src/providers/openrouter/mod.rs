@@ -149,12 +149,16 @@ impl OpenRouterProvider {
             .iter()
             .map(|msg| match msg.role {
                 Role::User => OpenAIChatMessage {
+                    reasoning_content: None,
+                    reasoning: None,
                     role: "user".to_string(),
                     content: Some(msg.content.clone()),
                     tool_calls: None,
                     tool_call_id: None,
                 },
                 Role::Assistant => OpenAIChatMessage {
+                    reasoning_content: None,
+                    reasoning: None,
                     role: "assistant".to_string(),
                     content: if msg.content.is_empty() {
                         None
@@ -177,12 +181,16 @@ impl OpenRouterProvider {
                     tool_call_id: None,
                 },
                 Role::Tool => OpenAIChatMessage {
+                    reasoning_content: None,
+                    reasoning: None,
                     role: "tool".to_string(),
                     content: Some(msg.content.clone()),
                     tool_calls: None,
                     tool_call_id: msg.tool_call_id.clone(),
                 },
                 Role::System => OpenAIChatMessage {
+                    reasoning_content: None,
+                    reasoning: None,
                     role: "system".to_string(),
                     content: Some(msg.content.clone()),
                     tool_calls: None,

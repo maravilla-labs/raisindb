@@ -87,6 +87,7 @@ impl AIProviderTrait for LocalCandleProvider {
             };
 
             Ok(CompletionResponse {
+                reasoning: None,
                 message: Message::assistant(response_text),
                 model: request.model,
                 usage: None,
@@ -316,6 +317,7 @@ impl LocalCandleProvider {
             };
 
             Ok(CompletionResponse {
+                reasoning: None,
                 message: Message::assistant(text),
                 model: request.model,
                 usage: None,

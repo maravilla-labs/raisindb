@@ -79,6 +79,13 @@ pub fn create_ai_completion(
                 .get("conversation_channel")
                 .and_then(|v| v.as_str())
                 .map(String::from);
+            // Provider reasoning is the model's own working, and it can quote what
+            // tools returned under the agent's identity: it is only forwarded
+            // (events, `thinking`) when the caller says the audience may see it.
+            let show_reasoning = request_json
+                .get("show_reasoning")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let tools_requested = request_json
                 .get("tools")
                 .and_then(|v| v.as_array())
@@ -111,6 +118,7 @@ pub fn create_ai_completion(
             if let Some(obj) = clean_json.as_object_mut() {
                 obj.remove("conversation_path");
                 obj.remove("conversation_channel");
+                obj.remove("show_reasoning");
             }
 
             // Hard-switch routing: prefer shared channel; fall back to path only if channel is absent.
@@ -205,7 +213,7 @@ pub fn create_ai_completion(
                             "AI completion response (ollama non-stream fallback)"
                         );
 
-                        let response_json = build_response_json(&response);
+                        let response_json = build_response_json(&response, show_reasoning);
                         return Ok(response_json);
                     }
 
@@ -235,7 +243,10 @@ pub fn create_ai_completion(
                         while let Some(chunk_result) = stream.next().await {
                             match chunk_result {
                                 Ok(chunk) => {
-                                    let chunk_json = streaming::stream_chunk_to_json(chunk);
+                                    let mut chunk_json = streaming::stream_chunk_to_json(chunk);
+                                    if !show_reasoning {
+                                        strip_reasoning(&mut chunk_json);
+                                    }
                                     if tx.send(chunk_json).await.is_err() {
                                         break;
                                     }
@@ -260,27 +271,18 @@ pub fn create_ai_completion(
                             async move {
                                 if let Some(key) = routing_key {
                                     let ts = chrono::Utc::now().to_rfc3339();
-                                    let conv_event = match event {
-                                        StreamEvent::TextChunk(text) => {
-                                            ConversationEvent::TextChunk {
-                                                text,
-                                                timestamp: ts,
-                                            }
-                                        }
-                                        StreamEvent::ThoughtChunk(text) => {
-                                            ConversationEvent::ThoughtChunk {
-                                                text,
-                                                timestamp: ts,
-                                            }
-                                        }
-                                    };
-                                    global_conversation_broadcaster().emit(&key, conv_event);
+                                    if let Some(conv_event) =
+                                        conversation_event(event, ts, show_reasoning)
+                                    {
+                                        global_conversation_broadcaster().emit(&key, conv_event);
+                                    }
                                 }
                             }
                         },
                         &mut tool_map,
                     )
                     .await;
+                    drop_thinking_unless_shown(&mut response, show_reasoning);
 
                     // Keep JS/runtime compatibility: expose finish_reason alongside stop_reason.
                     if response.get("finish_reason").is_none() {
@@ -336,6 +338,13 @@ pub fn create_ai_completion(
                         }
                         if let Some(reason) = &fallback.stop_reason {
                             resp["finish_reason"] = serde_json::json!(reason);
+                        }
+                        if let Some(r) = fallback
+                            .reasoning
+                            .as_deref()
+                            .filter(|r| show_reasoning && !r.is_empty())
+                        {
+                            resp["thinking"] = serde_json::json!(r);
                         }
                         if let Some(usage) = &fallback.usage {
                             resp["usage"] = serde_json::json!({
@@ -415,7 +424,7 @@ pub fn create_ai_completion(
                         "AI completion response (non-stream fallback)"
                     );
 
-                    let response_json = build_response_json(&response);
+                    let response_json = build_response_json(&response, show_reasoning);
                     Ok(response_json)
                 }
             } else {
@@ -441,18 +450,61 @@ pub fn create_ai_completion(
                     "AI completion response"
                 );
 
-                let response_json = build_response_json(&response);
+                let response_json = build_response_json(&response, show_reasoning);
                 Ok(response_json)
             }
         })
     })
 }
 
+/// Drop the provider's reasoning from a serialized stream chunk, in both chunk
+/// shapes (flat `reasoning` and envelope `delta.reasoning`).
+fn strip_reasoning(chunk: &mut Value) {
+    if let Some(obj) = chunk.as_object_mut() {
+        obj.remove("reasoning");
+        if let Some(delta) = obj.get_mut("delta").and_then(|d| d.as_object_mut()) {
+            delta.remove("reasoning");
+        }
+    }
+}
+
+/// The conversation event for a stream event. Reasoning (`ThoughtChunk`, from
+/// whatever source: provider fields, `<think>` tags, `content_type: thinking`)
+/// becomes an event only when the caller allows it to be shown.
+fn conversation_event(
+    event: StreamEvent,
+    timestamp: String,
+    show_reasoning: bool,
+) -> Option<ConversationEvent> {
+    match event {
+        StreamEvent::TextChunk(text) => Some(ConversationEvent::TextChunk { text, timestamp }),
+        StreamEvent::ThoughtChunk(text) if show_reasoning => {
+            Some(ConversationEvent::ThoughtChunk { text, timestamp })
+        }
+        StreamEvent::ThoughtChunk(_) => None,
+    }
+}
+
+/// Remove the accumulated `thinking` from a response the caller may not show.
+/// The text was already kept out of `content` by the accumulator.
+fn drop_thinking_unless_shown(response: &mut Value, show_reasoning: bool) {
+    if !show_reasoning {
+        if let Some(obj) = response.as_object_mut() {
+            obj.remove("thinking");
+        }
+    }
+}
+
 /// Build the standard JSON response envelope from a CompletionResponse.
 ///
 /// Includes provider-agnostic post-processing: if no structured tool calls
 /// exist but the content contains raw `<function=...>` syntax, extract them.
-fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value {
+/// The provider's reasoning is included as `thinking` only when
+/// `show_reasoning` is set.
+fn build_response_json(
+    response: &raisin_ai::types::CompletionResponse,
+    show_reasoning: bool,
+) -> Value {
     let tc_empty = response
         .message
         .tool_calls
@@ -483,7 +535,7 @@ fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value
         }
     }
 
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "content": content,
         "model": response.model,
         "finish_reason": stop_reason,
@@ -493,7 +545,15 @@ fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value
             "completion_tokens": u.completion_tokens,
             "total_tokens": u.total_tokens,
         })),
-    })
+    });
+    if let Some(r) = response
+        .reasoning
+        .as_deref()
+        .filter(|r| show_reasoning && !r.is_empty())
+    {
+        out["thinking"] = Value::String(r.to_string());
+    }
+    out
 }
 
 /// Create ai_list_models callback: `raisin.ai.listModels()`
@@ -725,4 +785,132 @@ pub fn create_ai_embed(
             }))
         })
     })
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+    use raisin_ai::types::{CompletionResponse, Message};
+
+    fn response(reasoning: Option<&str>) -> CompletionResponse {
+        CompletionResponse {
+            reasoning: reasoning.map(String::from),
+            message: Message::assistant("hi"),
+            model: "m".into(),
+            usage: None,
+            stop_reason: Some("stop".into()),
+        }
+    }
+
+    #[test]
+    fn reasoning_is_in_the_response_only_when_asked_for() {
+        let shown = build_response_json(&response(Some("because")), true);
+        assert_eq!(shown["thinking"], "because");
+        let hidden = build_response_json(&response(Some("because")), false);
+        assert!(hidden.get("thinking").is_none());
+        let none = build_response_json(&response(None), true);
+        assert!(none.get("thinking").is_none());
+    }
+
+    /// Run chunks through the same steps the streaming path does.
+    async fn run(chunks: Vec<Value>, show_reasoning: bool) -> (Vec<ConversationEvent>, Value) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        for mut c in chunks {
+            if !show_reasoning {
+                strip_reasoning(&mut c);
+            }
+            tx.send(c).await.unwrap();
+        }
+        drop(tx);
+        let mut events = Vec::new();
+        let mut tool_map = std::collections::HashMap::new();
+        let mut response = streaming::accumulate_stream(
+            &mut rx,
+            |event| {
+                if let Some(e) = conversation_event(event, "t".into(), show_reasoning) {
+                    events.push(e);
+                }
+                async {}
+            },
+            &mut tool_map,
+        )
+        .await;
+        drop_thinking_unless_shown(&mut response, show_reasoning);
+        (events, response)
+    }
+
+    fn thoughts(events: &[ConversationEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, ConversationEvent::ThoughtChunk { .. }))
+            .count()
+    }
+
+    fn sources() -> Vec<(&'static str, Vec<Value>)> {
+        vec![
+            (
+                "flat reasoning (reasoning_content / reasoning)",
+                vec![
+                    serde_json::json!({ "delta": "", "reasoning": "secret" }),
+                    serde_json::json!({ "delta": "answer" }),
+                ],
+            ),
+            (
+                "envelope delta.reasoning",
+                vec![
+                    serde_json::json!({ "delta": { "reasoning": "secret" } }),
+                    serde_json::json!({ "delta": "answer" }),
+                ],
+            ),
+            (
+                "think tags",
+                vec![serde_json::json!({ "delta": "<think>secret</think>answer" })],
+            ),
+            (
+                "content_type thinking",
+                vec![
+                    serde_json::json!({ "delta": "secret", "content_type": "thinking" }),
+                    serde_json::json!({ "delta": "answer" }),
+                ],
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn hidden_reasoning_emits_nothing_and_stays_out_of_content_for_every_source() {
+        for (name, chunks) in sources() {
+            let (events, response) = run(chunks, false).await;
+            assert_eq!(thoughts(&events), 0, "{name}: a thought event leaked");
+            assert!(
+                response.get("thinking").is_none(),
+                "{name}: thinking returned"
+            );
+            assert_eq!(
+                response["content"], "answer",
+                "{name}: reasoning in content"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shown_reasoning_is_emitted_and_returned_for_every_source() {
+        for (name, chunks) in sources() {
+            let (events, response) = run(chunks, true).await;
+            assert!(thoughts(&events) > 0, "{name}: no thought event");
+            assert_eq!(response["thinking"], "secret", "{name}");
+            assert_eq!(response["content"], "answer", "{name}");
+        }
+    }
+
+    #[test]
+    fn stream_chunks_lose_reasoning_unless_asked_for() {
+        let mut chunk = serde_json::json!({ "delta": "x", "reasoning": "secret" });
+        strip_reasoning(&mut chunk);
+        assert!(chunk.get("reasoning").is_none());
+        assert_eq!(chunk["delta"], "x");
+        let mut env = serde_json::json!({ "delta": { "content": "x", "reasoning": "secret" } });
+        strip_reasoning(&mut env);
+        assert!(env["delta"].get("reasoning").is_none());
+        assert_eq!(env["delta"]["content"], "x");
+    }
 }

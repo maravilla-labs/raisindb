@@ -97,6 +97,21 @@ fn safe_tag_emit_len(buffer: &str, tag: &str) -> usize {
     buffer.len()
 }
 
+/// The reasoning text a chunk carries, in either chunk shape (flat
+/// `{ "reasoning": ".." }` or envelope `{ "delta": { "reasoning": ".." } }`).
+fn reasoning_delta(chunk: &Value) -> Option<&str> {
+    chunk
+        .get("reasoning")
+        .and_then(|r| r.as_str())
+        .or_else(|| {
+            chunk
+                .get("delta")
+                .and_then(|d| d.get("reasoning"))
+                .and_then(|r| r.as_str())
+        })
+        .filter(|r| !r.is_empty())
+}
+
 /// Consume streaming chunks from a channel, accumulate them into a final
 /// OpenAI-compatible response object, and invoke `on_event` for each text or
 /// thought delta.
@@ -178,6 +193,14 @@ where
             .and_then(|d| d.get("tool_calls"))
             .and_then(|v| v.as_array())
             .cloned();
+
+        // Reasoning the provider streams apart from the answer text
+        // (`reasoning_content`, `reasoning`, Anthropic `thinking_delta`). It is
+        // never part of the message content.
+        if let Some(reasoning) = reasoning_delta(&chunk) {
+            thinking.push_str(reasoning);
+            on_event(StreamEvent::ThoughtChunk(reasoning.to_string())).await;
+        }
 
         if let Some(delta) = text_delta {
             if !delta.is_empty() {
@@ -740,6 +763,46 @@ mod tests {
 
         assert_eq!(result["content"], "");
         assert_eq!(result["thinking"], "still reasoning");
+    }
+
+    #[tokio::test]
+    async fn test_accumulate_stream_collects_reasoning_in_both_chunk_shapes() {
+        let (tx, mut rx) = mpsc::channel(10);
+        // flat shape, reasoning only
+        tx.send(serde_json::json!({ "delta": "", "reasoning": "first " }))
+            .await
+            .unwrap();
+        // envelope shape (call_ai_streaming)
+        tx.send(serde_json::json!({ "delta": { "reasoning": "second" } }))
+            .await
+            .unwrap();
+        tx.send(serde_json::json!({ "delta": "answer" }))
+            .await
+            .unwrap();
+        drop(tx);
+
+        let mut events = Vec::new();
+        let mut tool_map = HashMap::new();
+        let result = accumulate_stream(
+            &mut rx,
+            |event| {
+                events.push(event);
+                async {}
+            },
+            &mut tool_map,
+        )
+        .await;
+
+        assert_eq!(result["content"], "answer");
+        assert_eq!(result["thinking"], "first second");
+        let thoughts: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ThoughtChunk(t) => Some(t.as_str()),
+                StreamEvent::TextChunk(_) => None,
+            })
+            .collect();
+        assert_eq!(thoughts, vec!["first ", "second"]);
     }
 
     #[tokio::test]

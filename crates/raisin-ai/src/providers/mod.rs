@@ -21,6 +21,7 @@ pub mod local;
 pub mod ollama;
 pub mod openai;
 pub mod openrouter;
+pub(crate) mod reasoning;
 pub mod sse;
 pub mod structured_output;
 
