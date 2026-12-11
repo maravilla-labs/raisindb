@@ -528,6 +528,7 @@ impl AIProviderTrait for BedrockProvider {
         });
 
         Ok(CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: text_content,

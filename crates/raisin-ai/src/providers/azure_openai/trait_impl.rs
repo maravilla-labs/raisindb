@@ -125,6 +125,7 @@ impl AIProviderTrait for AzureOpenAIProvider {
         });
 
         Ok(CompletionResponse {
+            reasoning: None,
             message: Message {
                 role: Role::Assistant,
                 content: choice.message.content.unwrap_or_default(),
@@ -355,6 +356,7 @@ fn parse_azure_chunk(data: &str) -> Vec<Result<StreamChunk>> {
         if let Some(content) = &choice.delta.content {
             if !content.is_empty() {
                 chunks.push(Ok(StreamChunk {
+                    reasoning: None,
                     delta: content.clone(),
                     tool_calls: None,
                     usage: None,
@@ -375,6 +377,7 @@ fn parse_azure_chunk(data: &str) -> Vec<Result<StreamChunk>> {
                     None => (String::new(), String::new()),
                 };
                 chunks.push(Ok(StreamChunk {
+                    reasoning: None,
                     delta: String::new(),
                     tool_calls: Some(vec![ToolCall {
                         id,
@@ -392,6 +395,7 @@ fn parse_azure_chunk(data: &str) -> Vec<Result<StreamChunk>> {
         if let Some(reason) = &choice.finish_reason {
             usage_taken = usage_taken || chunk.usage.is_some();
             chunks.push(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: chunk.usage.as_ref().map(|u| Usage {
@@ -412,6 +416,7 @@ fn parse_azure_chunk(data: &str) -> Vec<Result<StreamChunk>> {
     if !usage_taken {
         if let Some(u) = &chunk.usage {
             chunks.push(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: Some(Usage {

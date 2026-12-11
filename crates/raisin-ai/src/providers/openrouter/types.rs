@@ -62,6 +62,11 @@ pub(super) struct OpenAIChatMessage {
     pub tool_calls: Option<Vec<OpenAIToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Reasoning returned by a reasoning model; response only.
+    #[serde(default, skip_serializing)]
+    pub reasoning_content: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub reasoning: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -164,6 +169,11 @@ pub(super) struct OpenRouterStreamChoice {
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenRouterStreamDelta {
     pub content: Option<String>,
+    /// Reasoning delta (`reasoning_content` or `reasoning`).
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    #[serde(default)]
+    pub reasoning: Option<String>,
     pub tool_calls: Option<Vec<OpenRouterStreamToolCall>>,
 }
 

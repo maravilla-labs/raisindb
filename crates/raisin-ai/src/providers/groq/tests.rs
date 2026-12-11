@@ -489,6 +489,7 @@ fn test_extract_structured_output_moves_tool_call_to_content() {
     };
 
     let mut response = CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content: String::new(),
@@ -528,6 +529,7 @@ fn test_extract_structured_output_preserves_other_tool_calls() {
     };
 
     let mut response = CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content: String::new(),
@@ -571,6 +573,7 @@ fn test_extract_structured_output_preserves_other_tool_calls() {
 #[test]
 fn test_extract_structured_output_noop_without_schema() {
     let mut response = CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content: "Hello".to_string(),
@@ -1012,4 +1015,48 @@ fn test_reasoning_effort_and_max_completion_tokens_serialization() {
     assert_eq!(body["reasoning_effort"], "none");
     assert_eq!(body["max_completion_tokens"], 200);
     assert_eq!(body["max_tokens"], 100);
+}
+
+#[test]
+fn test_parse_sse_reasoning_delta_is_separate_from_content() {
+    let sse = r#"data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning":"Let me think"},"finish_reason":null}],"model":"m"}
+
+data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Answer"},"finish_reason":null}],"model":"m"}
+
+data: [DONE]
+"#;
+    let chunks = parse_groq_sse_events(sse);
+    assert_eq!(chunks.len(), 2);
+    let first = chunks[0].as_ref().unwrap();
+    assert_eq!(first.reasoning.as_deref(), Some("Let me think"));
+    assert_eq!(first.delta, "");
+    let second = chunks[1].as_ref().unwrap();
+    assert_eq!(second.delta, "Answer");
+    assert!(second.reasoning.is_none());
+}
+
+#[test]
+fn test_parse_sse_both_reasoning_fields_do_not_duplicate_or_drop_the_chunk() {
+    let sse = r#"data: {"id":"c1","choices":[{"index":0,"delta":{"reasoning_content":"same","reasoning":"same","content":"x"},"finish_reason":null}],"model":"m"}
+
+data: [DONE]
+"#;
+    let chunks = parse_groq_sse_events(sse);
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(
+        chunks[0].as_ref().unwrap().reasoning.as_deref(),
+        Some("same")
+    );
+    assert_eq!(chunks[1].as_ref().unwrap().delta, "x");
+}
+
+#[test]
+fn test_message_deserializes_reasoning_content_and_reasoning() {
+    let m: super::types::GroqMessage =
+        serde_json::from_str(r#"{"role":"assistant","content":"a","reasoning":"r"}"#).unwrap();
+    assert_eq!(
+        crate::providers::reasoning::pick(m.reasoning_content.as_deref(), m.reasoning.as_deref())
+            .as_deref(),
+        Some("r")
+    );
 }

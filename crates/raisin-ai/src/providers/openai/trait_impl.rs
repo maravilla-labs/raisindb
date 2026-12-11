@@ -169,6 +169,7 @@ fn parse_responses_response(
     };
 
     Ok(CompletionResponse {
+        reasoning: None,
         message: Message {
             role: Role::Assistant,
             content,
@@ -209,7 +210,20 @@ fn parse_openai_chunk(data: &str) -> Option<Result<StreamChunk>> {
         "response.output_text.delta" => {
             let delta = event.delta?;
             Some(Ok(StreamChunk {
+                reasoning: None,
                 delta,
+                tool_calls: None,
+                usage: None,
+                stop_reason: None,
+                model: None,
+            }))
+        }
+        // Reasoning summary / reasoning text, streamed apart from the answer.
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            let delta = event.delta.filter(|d| !d.is_empty())?;
+            Some(Ok(StreamChunk {
+                reasoning: Some(delta),
+                delta: String::new(),
                 tool_calls: None,
                 usage: None,
                 stop_reason: None,
@@ -233,6 +247,7 @@ fn parse_openai_chunk(data: &str) -> Option<Result<StreamChunk>> {
                 .unwrap_or("")
                 .to_string();
             Some(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: Some(vec![ToolCall {
                     id: call_id,
@@ -259,6 +274,7 @@ fn parse_openai_chunk(data: &str) -> Option<Result<StreamChunk>> {
                 other => Some(other.to_string()),
             };
             Some(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: Some(Usage {

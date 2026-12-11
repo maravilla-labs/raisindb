@@ -28,6 +28,8 @@ impl AIProviderTrait for OpenRouterProvider {
         // Add system message if present
         if let Some(system) = &request.system {
             messages.push(OpenAIChatMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "system".to_string(),
                 content: Some(system.clone()),
                 tool_calls: None,
@@ -126,6 +128,10 @@ impl AIProviderTrait for OpenRouterProvider {
         // Parse message content and tool calls
         // Clean up response content when response_format is set
         // (Tool calls don't need cleanup - they're already structured)
+        let reasoning = crate::providers::reasoning::pick(
+            choice.message.reasoning_content.as_deref(),
+            choice.message.reasoning.as_deref(),
+        );
         let raw_content = choice.message.content.unwrap_or_default();
         let content = if request.response_format.is_some() {
             strip_markdown_fences(&raw_content)
@@ -149,6 +155,7 @@ impl AIProviderTrait for OpenRouterProvider {
         });
 
         Ok(CompletionResponse {
+            reasoning,
             message: Message {
                 role: Role::Assistant,
                 content,
@@ -220,6 +227,8 @@ impl AIProviderTrait for OpenRouterProvider {
         let mut messages = Vec::new();
         if let Some(system) = &request.system {
             messages.push(OpenAIChatMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "system".to_string(),
                 content: Some(system.clone()),
                 tool_calls: None,
@@ -329,9 +338,23 @@ fn parse_openrouter_chunk(data: &str) -> Vec<Result<StreamChunk>> {
     let mut usage_taken = false;
 
     for choice in &chunk.choices {
+        if let Some(reasoning) = crate::providers::reasoning::pick(
+            choice.delta.reasoning_content.as_deref(),
+            choice.delta.reasoning.as_deref(),
+        ) {
+            chunks.push(Ok(StreamChunk {
+                reasoning: Some(reasoning),
+                delta: String::new(),
+                tool_calls: None,
+                usage: None,
+                stop_reason: None,
+                model: None,
+            }));
+        }
         if let Some(content) = &choice.delta.content {
             if !content.is_empty() {
                 chunks.push(Ok(StreamChunk {
+                    reasoning: None,
                     delta: content.clone(),
                     tool_calls: None,
                     usage: None,
@@ -352,6 +375,7 @@ fn parse_openrouter_chunk(data: &str) -> Vec<Result<StreamChunk>> {
                     None => (String::new(), String::new()),
                 };
                 chunks.push(Ok(StreamChunk {
+                    reasoning: None,
                     delta: String::new(),
                     tool_calls: Some(vec![ToolCall {
                         id,
@@ -369,6 +393,7 @@ fn parse_openrouter_chunk(data: &str) -> Vec<Result<StreamChunk>> {
         if let Some(reason) = &choice.finish_reason {
             usage_taken = usage_taken || chunk.usage.is_some();
             chunks.push(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: chunk.usage.as_ref().map(|u| Usage {
@@ -389,6 +414,7 @@ fn parse_openrouter_chunk(data: &str) -> Vec<Result<StreamChunk>> {
     if !usage_taken {
         if let Some(u) = &chunk.usage {
             chunks.push(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: Some(Usage {

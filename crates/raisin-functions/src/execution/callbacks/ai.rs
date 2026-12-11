@@ -337,6 +337,9 @@ pub fn create_ai_completion(
                         if let Some(reason) = &fallback.stop_reason {
                             resp["finish_reason"] = serde_json::json!(reason);
                         }
+                        if let Some(r) = fallback.reasoning.as_deref().filter(|r| !r.is_empty()) {
+                            resp["thinking"] = serde_json::json!(r);
+                        }
                         if let Some(usage) = &fallback.usage {
                             resp["usage"] = serde_json::json!({
                                 "prompt_tokens": usage.prompt_tokens,
@@ -483,7 +486,7 @@ fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value
         }
     }
 
-    serde_json::json!({
+    let mut out = serde_json::json!({
         "content": content,
         "model": response.model,
         "finish_reason": stop_reason,
@@ -493,7 +496,11 @@ fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value
             "completion_tokens": u.completion_tokens,
             "total_tokens": u.total_tokens,
         })),
-    })
+    });
+    if let Some(r) = response.reasoning.as_deref().filter(|r| !r.is_empty()) {
+        out["thinking"] = Value::String(r.to_string());
+    }
+    out
 }
 
 /// Create ai_list_models callback: `raisin.ai.listModels()`

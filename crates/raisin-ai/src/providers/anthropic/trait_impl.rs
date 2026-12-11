@@ -125,8 +125,9 @@ impl AIProviderTrait for AnthropicProvider {
 
 /// Convert a deserialized Anthropic Messages API response into a
 /// `CompletionResponse`.
-fn parse_response(anthropic_response: AnthropicChatResponse) -> CompletionResponse {
+pub(super) fn parse_response(anthropic_response: AnthropicChatResponse) -> CompletionResponse {
     let mut text_content = String::new();
+    let mut thinking = String::new();
     let mut tool_calls: Vec<ToolCall> = Vec::new();
 
     for content in anthropic_response.content {
@@ -137,6 +138,13 @@ fn parse_response(anthropic_response: AnthropicChatResponse) -> CompletionRespon
                 }
                 text_content.push_str(&text);
             }
+            AnthropicResponseContent::Thinking { thinking: text } => {
+                if !thinking.is_empty() {
+                    thinking.push_str("\n\n");
+                }
+                thinking.push_str(&text);
+            }
+            AnthropicResponseContent::Other => {}
             AnthropicResponseContent::ToolUse { id, name, input } => {
                 tool_calls.push(ToolCall {
                     id,
@@ -152,6 +160,11 @@ fn parse_response(anthropic_response: AnthropicChatResponse) -> CompletionRespon
     }
 
     CompletionResponse {
+        reasoning: if thinking.is_empty() {
+            None
+        } else {
+            Some(thinking)
+        },
         message: Message {
             role: Role::Assistant,
             content: text_content,
@@ -202,16 +215,31 @@ fn parse_anthropic_chunk(event_type: &str, data: &str) -> Option<Result<StreamCh
 
             match delta {
                 AnthropicStreamDelta::TextDelta { text } => Some(Ok(StreamChunk {
+                    reasoning: None,
                     delta: text,
                     tool_calls: None,
                     usage: None,
                     stop_reason: None,
                     model: None,
                 })),
+                AnthropicStreamDelta::ThinkingDelta { thinking } => {
+                    if thinking.is_empty() {
+                        return None;
+                    }
+                    Some(Ok(StreamChunk {
+                        reasoning: Some(thinking),
+                        delta: String::new(),
+                        tool_calls: None,
+                        usage: None,
+                        stop_reason: None,
+                        model: None,
+                    }))
+                }
                 AnthropicStreamDelta::InputJsonDelta { partial_json } => {
                     // Tool call argument delta -- we need the index from the event
                     // to correlate with the tool call started in content_block_start.
                     Some(Ok(StreamChunk {
+                        reasoning: None,
                         delta: String::new(),
                         tool_calls: Some(vec![ToolCall {
                             id: String::new(),
@@ -237,6 +265,7 @@ fn parse_anthropic_chunk(event_type: &str, data: &str) -> Option<Result<StreamCh
             match block {
                 AnthropicStreamContentBlock::Text { .. } => None,
                 AnthropicStreamContentBlock::ToolUse { id, name } => Some(Ok(StreamChunk {
+                    reasoning: None,
                     delta: String::new(),
                     tool_calls: Some(vec![ToolCall {
                         id,
@@ -259,6 +288,7 @@ fn parse_anthropic_chunk(event_type: &str, data: &str) -> Option<Result<StreamCh
 
             // Emit the model info and initial usage from message_start
             Some(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: Some(Usage {
@@ -289,6 +319,7 @@ fn parse_anthropic_chunk(event_type: &str, data: &str) -> Option<Result<StreamCh
             // Output-only (partial) usage: the shared stream accumulator
             // merges this with the input usage from `message_start`.
             Some(Ok(StreamChunk {
+                reasoning: None,
                 delta: String::new(),
                 tool_calls: None,
                 usage: event.usage.map(|u| Usage {

@@ -40,6 +40,7 @@ import { inlineAttachments } from '../agent-shared/message-images.js';
 import { hasImageParts, withoutImageParts } from '../agent-shared/inline-images.js';
 import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateInstructions } from './context.js';
 import { runModelTurn } from './provider.js';
+import { capThought } from '../agent-shared/thoughts.js';
 import { shortenPriorRunResults, stripRunTags } from './context-prior.js';
 
 async function loadAgent(agentRef) {
@@ -241,12 +242,15 @@ export async function handler(input = {}) {
       await createCostRecord(ctx.workspace, ctx.chatPath, node.path, {
         model: turn.model, usage: { input_tokens: turn.usage.input_tokens, output_tokens: turn.usage.output_tokens },
       }, agentProps.provider, log.since(t0));
-      if (agentProps.thinking_enabled && turn.thinking.length) {
+      // Saved whenever the model actually returned reasoning, whatever the agent's
+      // `thinking_enabled` says: that flag only asks the provider for it. Capped so
+      // a runaway chain of thought cannot bloat the transcript.
+      if (turn.thinking.length) {
         for (let i = 0; i < turn.thinking.length; i++) {
           // Best effort, and SYNCHRONOUS in the runtime: no `.catch` on its result.
           try {
             await raisin.nodes.create(ctx.workspace, node.path, {
-              name: `thought-${i}`, node_type: 'raisin:AIThought', properties: { content: turn.thinking[i], thought_type: 'reasoning' },
+              name: `thought-${i}`, node_type: 'raisin:AIThought', properties: { content: capThought(turn.thinking[i]), thought_type: 'reasoning' },
             });
           } catch (_) { /* a thought is decoration, never the turn */ }
         }

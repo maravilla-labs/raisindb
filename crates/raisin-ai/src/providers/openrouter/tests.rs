@@ -163,3 +163,21 @@ data: [DONE]
     assert_eq!(c.stop_reason.as_deref(), Some("stop"));
     assert_eq!(c.usage.as_ref().unwrap().total_tokens, 15);
 }
+
+#[test]
+fn test_parse_sse_reasoning_delta() {
+    let sse = r#"data: {"id":"gen-1","choices":[{"index":0,"delta":{"reasoning":"hmm"},"finish_reason":null}],"model":"m"}
+
+data: {"id":"gen-1","choices":[{"index":0,"delta":{"reasoning_content":"ok","content":"Hi"},"finish_reason":null}],"model":"m"}
+
+data: [DONE]
+"#;
+    let chunks = parse_openrouter_sse_events(sse);
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(
+        chunks[0].as_ref().unwrap().reasoning.as_deref(),
+        Some("hmm")
+    );
+    assert_eq!(chunks[1].as_ref().unwrap().reasoning.as_deref(), Some("ok"));
+    assert_eq!(chunks[2].as_ref().unwrap().delta, "Hi");
+}

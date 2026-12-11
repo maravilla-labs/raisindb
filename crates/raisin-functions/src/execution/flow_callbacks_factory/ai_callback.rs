@@ -37,6 +37,9 @@ struct CompletionResponseEnvelope {
     tool_calls: Option<Vec<ToolCallEnvelope>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<UsageEnvelope>,
+    /// The model's reasoning, when the provider returned it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "_tool_map")]
     tool_map: Option<HashMap<String, String>>,
     /// The skills this call was granted, `[{name, workspace, path}]`. The
@@ -61,6 +64,7 @@ impl CompletionResponseEnvelope {
                 .tool_calls
                 .map(|calls| calls.into_iter().map(ToolCallEnvelope::from).collect()),
             usage: response.usage.map(UsageEnvelope::from),
+            thinking: response.reasoning.filter(|r| !r.is_empty()),
             tool_map: if tool_path_map.is_empty() {
                 None
             } else {
@@ -92,10 +96,12 @@ impl From<StreamChunk> for StreamChunkEnvelope {
     fn from(chunk: StreamChunk) -> Self {
         let has_content = !chunk.delta.is_empty();
         let has_tool_calls = chunk.tool_calls.is_some();
+        let reasoning = chunk.reasoning.filter(|r| !r.is_empty());
 
-        let delta = if has_content || has_tool_calls {
+        let delta = if has_content || has_tool_calls || reasoning.is_some() {
             Some(StreamDelta {
                 content: if has_content { Some(chunk.delta) } else { None },
+                reasoning,
                 tool_calls: chunk.tool_calls.map(|calls| {
                     calls
                         .into_iter()
@@ -125,6 +131,8 @@ impl From<StreamChunk> for StreamChunkEnvelope {
 struct StreamDelta {
     #[serde(skip_serializing_if = "Option::is_none")]
     content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<ToolCallDelta>>,
 }
@@ -1379,8 +1387,47 @@ mod skill_prompt_tests {
     }
 
     #[test]
+    fn reasoning_reaches_the_response_and_stream_envelopes() {
+        let mut response = raisin_ai::types::CompletionResponse {
+            reasoning: Some("because".into()),
+            message: Message::assistant("hi"),
+            model: "m".into(),
+            usage: None,
+            stop_reason: None,
+        };
+        let v = serde_json::to_value(CompletionResponseEnvelope::from_response(
+            response.clone(),
+            HashMap::new(),
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(v["thinking"], "because");
+        response.reasoning = None;
+        let v = serde_json::to_value(CompletionResponseEnvelope::from_response(
+            response,
+            HashMap::new(),
+            &[],
+        ))
+        .unwrap();
+        assert!(v.get("thinking").is_none());
+
+        let chunk = StreamChunk {
+            reasoning: Some("thinking".into()),
+            delta: String::new(),
+            tool_calls: None,
+            usage: None,
+            stop_reason: None,
+            model: None,
+        };
+        let v = serde_json::to_value(StreamChunkEnvelope::from(chunk)).unwrap();
+        assert_eq!(v["delta"]["reasoning"], "thinking");
+        assert!(v["delta"].get("content").is_none());
+    }
+
+    #[test]
     fn the_envelope_carries_the_grant_only_when_there_is_one() {
         let response = || raisin_ai::types::CompletionResponse {
+            reasoning: None,
             message: Message::assistant("hi"),
             model: "m".into(),
             usage: None,

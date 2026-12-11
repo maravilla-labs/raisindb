@@ -344,6 +344,8 @@ impl GroqProvider {
     fn convert_message(msg: &Message) -> GroqMessage {
         match msg.role {
             Role::User => GroqMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "user".to_string(),
                 content: Some(msg.content.clone()),
                 parts: Self::user_parts(msg),
@@ -352,6 +354,8 @@ impl GroqProvider {
                 name: None,
             },
             Role::Assistant => GroqMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "assistant".to_string(),
                 content: if msg.content.is_empty() {
                     None
@@ -376,6 +380,8 @@ impl GroqProvider {
                 name: None,
             },
             Role::Tool => GroqMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "tool".to_string(),
                 content: Some(msg.content.clone()),
                 parts: None,
@@ -384,6 +390,8 @@ impl GroqProvider {
                 name: msg.name.clone(),
             },
             Role::System => GroqMessage {
+                reasoning_content: None,
+                reasoning: None,
                 role: "system".to_string(),
                 content: Some(msg.content.clone()),
                 parts: None,
