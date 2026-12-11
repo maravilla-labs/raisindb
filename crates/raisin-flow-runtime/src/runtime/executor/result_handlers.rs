@@ -337,7 +337,13 @@ pub(super) async fn handle_error_result(
 
     // Retry first: the error edge / continue-on-fail / rollback are
     // last-resort paths once the retry budget is exhausted.
-    let max_retries = get_max_retries(current_step);
+    // A permanent error (identity / permission / configuration refusal) skips
+    // the budget: the same step would be refused the same way.
+    let max_retries = if error.is_permanent() {
+        0
+    } else {
+        get_max_retries(current_step)
+    };
     if instance.retry_count < max_retries {
         return schedule_retry(
             instance_id,

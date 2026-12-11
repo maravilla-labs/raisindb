@@ -414,6 +414,19 @@ test('a retryable model failure retries, then fails the run through the projecti
   assert.equal(s.last.effects[0].code, 'model_turn_failed');
 });
 
+test('a refused model turn (unauthorized / config) fails the run with its own code, no retry', async () => {
+  for (const cls of ['unauthorized', 'config']) {
+    const s = sim({ text: 'x', tools: TOOLS, config: { model_retry_limit: 3 } });
+    await s.start();
+    const eff = s.op();
+    await s.send('operation_failed', { error_class: cls, retryable: false, message: 'refused' }, { effect_id: eff.effect_id, operation_id: 'run-1/op/1' });
+    assert.equal(s.op().args.reason, 'final', `${cls}: no model retry`);
+    await s.toolDone(ok());
+    assert.equal(s.last.effects[0].kind, 'fail');
+    assert.equal(s.last.effects[0].code, `model_turn_${cls}`);
+  }
+});
+
 test('after stop the reducer only ingests: a late write is recorded, only a checkpoint is emitted', async () => {
   const s = sim({ text: 'x', tools: TOOLS });
   await s.start();

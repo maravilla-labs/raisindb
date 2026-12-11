@@ -43,10 +43,20 @@ impl AgentRunStepHandler {
         })?;
         let scope = RunScope::new(&context.tenant_id, &context.repo_id, &context.branch);
         let run = RunId(run_id.clone());
-        let outcome = host
-            .step(&scope, &run, &job.id.to_string())
-            .await
-            .map_err(|e| Error::storage(format!("agent run {run_id}: {e}")))?;
+        let outcome = match host.step(&scope, &run, &job.id.to_string()).await {
+            Ok(outcome) => outcome,
+            // Another writer (a second wake, a hand-back, a control) committed
+            // the run first. The record moved on and its writer owns what
+            // follows; anything left undone is repaired by the sweeper. Not a
+            // job failure.
+            Err(e) if e.is_version_conflict() => {
+                tracing::debug!(run = %run_id, reason = %reason, error = %e, "agent run step lost a commit race");
+                return Ok(Some(
+                    serde_json::json!({ "run_id": run_id, "outcome": "conflict" }),
+                ));
+            }
+            Err(e) => return Err(Error::storage(format!("agent run {run_id}: {e}"))),
+        };
         let label = match &outcome {
             DriveOutcome::NotAcquired => "not_acquired".to_string(),
             DriveOutcome::LeaseLost => "lease_lost".to_string(),

@@ -128,6 +128,17 @@ fn visit_of(step: &FlowNode, context: &FlowContext) -> u64 {
         .unwrap_or(0)
 }
 
+/// The flow error for a failed run. A refusal the run's model turn reports as
+/// permanent (`model_turn_unauthorized`, `model_turn_config`) is typed so the
+/// flow fails at once instead of retrying a step that cannot pass.
+pub(crate) fn failure_of_code(code: &str, text: String) -> FlowError {
+    match code {
+        "model_turn_unauthorized" => FlowError::PermissionDenied(text),
+        "model_turn_config" => FlowError::InvalidNodeConfiguration(text),
+        _ => FlowError::AIProvider(text),
+    }
+}
+
 /// The step's output from its run's result.
 fn output_of(step: &FlowNode, result: &Value) -> Result<Value, FlowError> {
     let status = result
@@ -146,7 +157,7 @@ fn output_of(step: &FlowNode, result: &Value) -> Result<Value, FlowError> {
             .get("code")
             .and_then(Value::as_str)
             .unwrap_or(status);
-        return Err(FlowError::AIProvider(format!(
+        let text = format!(
             "agent run {} {status} ({code}){}",
             run_id.as_str().unwrap_or("?"),
             if message.is_empty() {
@@ -154,7 +165,8 @@ fn output_of(step: &FlowNode, result: &Value) -> Result<Value, FlowError> {
             } else {
                 format!(": {message}")
             }
-        )));
+        );
+        return Err(failure_of_code(code, text));
     }
     let mut output = json!({
         "response": message,
@@ -289,6 +301,30 @@ mod tests {
             children: vec![],
             next_node: Some("end".to_string()),
         }
+    }
+
+    fn blocked(code: &str) -> Value {
+        json!({ "agent_run_id": "r1", "status": "failed",
+                "outcome": { "kind": "failed", "code": code, "message": "refused" } })
+    }
+
+    #[test]
+    fn a_refused_model_turn_is_a_permanent_flow_error() {
+        let n = step(json!({ "agent_ref": "/agents/x" }));
+        let err = output_of(&n, &blocked("model_turn_unauthorized")).unwrap_err();
+        assert!(matches!(err, FlowError::PermissionDenied(_)));
+        assert!(err.is_permanent());
+        let err = output_of(&n, &blocked("model_turn_config")).unwrap_err();
+        assert!(matches!(err, FlowError::InvalidNodeConfiguration(_)));
+        assert!(err.is_permanent());
+    }
+
+    #[test]
+    fn a_provider_failure_stays_retryable() {
+        let n = step(json!({ "agent_ref": "/agents/x" }));
+        let err = output_of(&n, &blocked("model_turn_failed")).unwrap_err();
+        assert!(matches!(err, FlowError::AIProvider(_)));
+        assert!(!err.is_permanent());
     }
 
     fn done(message: &str) -> Value {

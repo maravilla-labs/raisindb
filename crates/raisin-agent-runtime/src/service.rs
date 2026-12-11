@@ -82,6 +82,12 @@ impl ServiceError {
     pub fn is_lease_lost(&self) -> bool {
         matches!(self, Self::Store(StoreError::LeaseLost { .. }))
     }
+
+    /// Another writer committed the record first. Benign for a driver or
+    /// finalizer: the record moved on, and whoever moved it owns what follows.
+    pub fn is_version_conflict(&self) -> bool {
+        matches!(self, Self::Store(StoreError::VersionConflict { .. }))
+    }
 }
 
 /// Everything needed to create a run.

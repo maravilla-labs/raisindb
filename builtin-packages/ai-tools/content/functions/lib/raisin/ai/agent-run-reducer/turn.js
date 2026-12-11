@@ -218,8 +218,12 @@ export function onOperationFailed(state, ev, run, fx) {
       state.after_turn = null;
       return finishRun(state, fx, stop);
     }
+    // A refusal of identity or configuration can never pass on retry: it gets
+    // its own code so a caller (a flow step) can fail at once.
+    const permanent = d.error_class === 'unauthorized' || d.error_class === 'config';
     return finishRun(state, fx, {
-      outcome: 'blocked', reason: 'model_failed', code: 'model_turn_failed',
+      outcome: 'blocked', reason: 'model_failed',
+      code: permanent ? `model_turn_${d.error_class}` : 'model_turn_failed',
       message: typeof d.message === 'string' ? d.message : String(d.error_class || 'provider'),
     });
   }
