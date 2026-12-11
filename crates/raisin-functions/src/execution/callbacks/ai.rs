@@ -79,6 +79,13 @@ pub fn create_ai_completion(
                 .get("conversation_channel")
                 .and_then(|v| v.as_str())
                 .map(String::from);
+            // Provider reasoning is the model's own working, and it can quote what
+            // tools returned under the agent's identity: it is only forwarded
+            // (events, `thinking`) when the caller says the audience may see it.
+            let show_reasoning = request_json
+                .get("show_reasoning")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let tools_requested = request_json
                 .get("tools")
                 .and_then(|v| v.as_array())
@@ -111,6 +118,7 @@ pub fn create_ai_completion(
             if let Some(obj) = clean_json.as_object_mut() {
                 obj.remove("conversation_path");
                 obj.remove("conversation_channel");
+                obj.remove("show_reasoning");
             }
 
             // Hard-switch routing: prefer shared channel; fall back to path only if channel is absent.
@@ -205,7 +213,7 @@ pub fn create_ai_completion(
                             "AI completion response (ollama non-stream fallback)"
                         );
 
-                        let response_json = build_response_json(&response);
+                        let response_json = build_response_json(&response, show_reasoning);
                         return Ok(response_json);
                     }
 
@@ -235,7 +243,10 @@ pub fn create_ai_completion(
                         while let Some(chunk_result) = stream.next().await {
                             match chunk_result {
                                 Ok(chunk) => {
-                                    let chunk_json = streaming::stream_chunk_to_json(chunk);
+                                    let mut chunk_json = streaming::stream_chunk_to_json(chunk);
+                                    if !show_reasoning {
+                                        strip_reasoning(&mut chunk_json);
+                                    }
                                     if tx.send(chunk_json).await.is_err() {
                                         break;
                                     }
@@ -337,7 +348,11 @@ pub fn create_ai_completion(
                         if let Some(reason) = &fallback.stop_reason {
                             resp["finish_reason"] = serde_json::json!(reason);
                         }
-                        if let Some(r) = fallback.reasoning.as_deref().filter(|r| !r.is_empty()) {
+                        if let Some(r) = fallback
+                            .reasoning
+                            .as_deref()
+                            .filter(|r| show_reasoning && !r.is_empty())
+                        {
                             resp["thinking"] = serde_json::json!(r);
                         }
                         if let Some(usage) = &fallback.usage {
@@ -418,7 +433,7 @@ pub fn create_ai_completion(
                         "AI completion response (non-stream fallback)"
                     );
 
-                    let response_json = build_response_json(&response);
+                    let response_json = build_response_json(&response, show_reasoning);
                     Ok(response_json)
                 }
             } else {
@@ -444,18 +459,30 @@ pub fn create_ai_completion(
                     "AI completion response"
                 );
 
-                let response_json = build_response_json(&response);
+                let response_json = build_response_json(&response, show_reasoning);
                 Ok(response_json)
             }
         })
     })
 }
 
+/// Drop the provider's reasoning from a serialized stream chunk.
+fn strip_reasoning(chunk: &mut Value) {
+    if let Some(obj) = chunk.as_object_mut() {
+        obj.remove("reasoning");
+    }
+}
+
 /// Build the standard JSON response envelope from a CompletionResponse.
 ///
 /// Includes provider-agnostic post-processing: if no structured tool calls
 /// exist but the content contains raw `<function=...>` syntax, extract them.
-fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value {
+/// The provider's reasoning is included as `thinking` only when
+/// `show_reasoning` is set.
+fn build_response_json(
+    response: &raisin_ai::types::CompletionResponse,
+    show_reasoning: bool,
+) -> Value {
     let tc_empty = response
         .message
         .tool_calls
@@ -497,7 +524,11 @@ fn build_response_json(response: &raisin_ai::types::CompletionResponse) -> Value
             "total_tokens": u.total_tokens,
         })),
     });
-    if let Some(r) = response.reasoning.as_deref().filter(|r| !r.is_empty()) {
+    if let Some(r) = response
+        .reasoning
+        .as_deref()
+        .filter(|r| show_reasoning && !r.is_empty())
+    {
         out["thinking"] = Value::String(r.to_string());
     }
     out
@@ -732,4 +763,38 @@ pub fn create_ai_embed(
             }))
         })
     })
+}
+
+#[cfg(test)]
+mod reasoning_tests {
+    use super::*;
+    use raisin_ai::types::{CompletionResponse, Message};
+
+    fn response(reasoning: Option<&str>) -> CompletionResponse {
+        CompletionResponse {
+            reasoning: reasoning.map(String::from),
+            message: Message::assistant("hi"),
+            model: "m".into(),
+            usage: None,
+            stop_reason: Some("stop".into()),
+        }
+    }
+
+    #[test]
+    fn reasoning_is_in_the_response_only_when_asked_for() {
+        let shown = build_response_json(&response(Some("because")), true);
+        assert_eq!(shown["thinking"], "because");
+        let hidden = build_response_json(&response(Some("because")), false);
+        assert!(hidden.get("thinking").is_none());
+        let none = build_response_json(&response(None), true);
+        assert!(none.get("thinking").is_none());
+    }
+
+    #[test]
+    fn stream_chunks_lose_reasoning_unless_asked_for() {
+        let mut chunk = serde_json::json!({ "delta": "x", "reasoning": "secret" });
+        strip_reasoning(&mut chunk);
+        assert!(chunk.get("reasoning").is_none());
+        assert_eq!(chunk["delta"], "x");
+    }
 }

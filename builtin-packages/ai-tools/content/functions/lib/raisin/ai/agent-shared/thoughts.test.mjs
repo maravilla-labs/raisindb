@@ -14,3 +14,22 @@ test('capThought cuts long reasoning and marks it', () => {
   assert.ok(out.endsWith('[reasoning truncated]'));
   assert.equal(out.length, MAX_THOUGHT_CHARS + '\n[reasoning truncated]'.length);
 });
+
+import { showReasoning } from './thoughts.js';
+
+test('showReasoning: an explicit flag always wins', () => {
+  assert.equal(showReasoning({ show_reasoning: true, execution_context: 'system', thinking_enabled: false }), true);
+  assert.equal(showReasoning({ show_reasoning: true, execution_context: 'agent' }), true);
+  assert.equal(showReasoning({ show_reasoning: false, execution_context: 'user', thinking_enabled: true }), false);
+});
+
+test('showReasoning: by default only an agent that runs as the person shows it', () => {
+  assert.equal(showReasoning({}), true);
+  assert.equal(showReasoning({ execution_context: 'user' }), true);
+  assert.equal(showReasoning({ execution_context: 'user', thinking_enabled: true }), true);
+  assert.equal(showReasoning({ thinking_enabled: false }), false);
+  assert.equal(showReasoning({ execution_context: 'user', thinking_enabled: false }), false);
+  assert.equal(showReasoning({ execution_context: 'agent' }), false);
+  assert.equal(showReasoning({ execution_context: 'system' }), false);
+  assert.equal(showReasoning(undefined), true);
+});
