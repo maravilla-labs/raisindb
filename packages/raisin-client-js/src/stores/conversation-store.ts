@@ -32,6 +32,7 @@ import type {
   ClientToolsProvider,
 } from '../types/client-tools';
 import { ClientCallScanner } from './client-call-scanner';
+import { claimClientCall, loadOwnClientIds, rememberOwnClientId } from './own-client-ids';
 import { logger, getLogLevel, LogLevel } from '../logger';
 import { projectPlansFromMessages, type PlanProjection } from '../utils/plan-projection';
 import { isRecoveredDoneEvent } from '../utils/chat-events';
@@ -139,7 +140,7 @@ export class ConversationStore {
   private subscribers = new Set<Subscriber>();
   private onEvent?: (event: ChatEvent) => void;
   private clientTools?: ClientToolsProvider;
-  /** `client_id`s of the messages THIS store sent. */
+  /** `client_id`s THIS tab sent in this conversation (persisted per tab, see own-client-ids). */
   private ownClientIds = new Set<string>();
   /** `call_id`s already executed (events can be replayed on reconnect). */
   private handledClientCalls = new Set<string>();
@@ -186,9 +187,17 @@ export class ConversationStore {
 
     // Auto-subscribe to existing conversation
     if (this._conversationPath) {
+      this.ownClientIds = loadOwnClientIds(this._conversationPath);
       this.ensureSubscription();
       if (this.clientTools) {
-        this.subscription?.waitUntilConnected().then(() => this.recoverClientCalls(), () => {});
+        this.subscription?.waitUntilConnected().then(async () => {
+          await this.recoverClientCalls();
+          // A run already waiting on one of this tab's calls needs the poll too.
+          if (this.scanner?.hasOpen && !this.scanner.terminal) {
+            this.lastSendAt = Date.now();
+            this.startRecoveryPoll();
+          }
+        }, () => {});
       }
     } else if (this.createOptions?.anonymous) {
       // An anonymous store resumes the tab's visitor conversation, if any.
@@ -217,6 +226,7 @@ export class ConversationStore {
       if (this._conversationPath) return;
       this._conversationPath = convo.conversationPath;
       this._conversationType = convo.type;
+      for (const id of loadOwnClientIds(convo.conversationPath)) this.ownClientIds.add(id);
       this.ensureSubscription();
       await this.loadMessages();
     } catch (err) {
@@ -335,6 +345,7 @@ export class ConversationStore {
       await this.subscription!.waitUntilConnected();
       const clientId = crypto.randomUUID();
       this.ownClientIds.add(clientId);
+      rememberOwnClientId(this._conversationPath!, clientId);
       const client = await this.gatherClient();
       await this.manager.createUserMessage(this._conversationPath!, content, {
         client,
@@ -507,7 +518,7 @@ export class ConversationStore {
     const scanner = this.scanner;
     const idle = Date.now() - this.lastSendAt > CLIENT_RECOVERY_IDLE_MS;
     const live = this._isStreaming || this._isWaiting;
-    if (!live || scanner?.terminal || (idle && !scanner?.hasOpen)) {
+    if ((!live && !scanner?.hasOpen) || scanner?.terminal || (idle && !scanner?.hasOpen)) {
       this.stopRecoveryPoll();
     }
   }
@@ -524,6 +535,8 @@ export class ConversationStore {
     if (!this.ownClientIds.has(event.client_id)) return; // another tab's turn
     if (this.handledClientCalls.has(event.call_id)) return; // replayed
     this.handledClientCalls.add(event.call_id);
+    // A store this one replaced may already have taken the call.
+    if (!claimClientCall(event.run_id, event.call_id)) return;
     this.markStreamingActivity();
 
     // The engine ALSO announces this call as `tool_call_started` with the same
@@ -580,8 +593,13 @@ export class ConversationStore {
     try {
       const ack = await this.manager.agentRuns().submitClientToolResult(event.run_id, body);
       if (ack?.status === 'rejected') {
-        logger.warn('[ConversationStore] Client tool result rejected', ack.reason);
-        failed = true;
+        // The call was already answered (by a store this one replaced) or has closed.
+        if (ack.reason === 'request_not_open' || ack.reason === 'expired') {
+          logger.debug('[ConversationStore] Client tool result not needed', ack.reason);
+        } else {
+          logger.warn('[ConversationStore] Client tool result rejected', ack.reason);
+          failed = true;
+        }
       }
     } catch (err) {
       logger.error('[ConversationStore] Posting client tool result failed', err);

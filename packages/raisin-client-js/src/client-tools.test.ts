@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetOwnClientIdState } from './stores/own-client-ids';
 import { ConversationManager } from './conversations';
 import { ConversationStore } from './stores/conversation-store';
 import type { AuthManager } from './auth';
@@ -12,6 +13,8 @@ import type {
   ClientToolResultBody,
   ClientToolsProvider,
 } from './types/client-tools';
+
+beforeEach(() => resetOwnClientIdState());
 
 const fakeAuth = { getAccessToken: () => 'tok' } as unknown as AuthManager;
 const encoder = new TextEncoder();
@@ -135,11 +138,14 @@ describe('AgentRunsApi via the manager', () => {
 // ConversationStore
 // ---------------------------------------------------------------------------
 
-function harness(provider: Partial<ClientToolsProvider> & { execute: ClientToolsProvider['execute'] }) {
+function harness(
+  provider: Partial<ClientToolsProvider> & { execute: ClientToolsProvider['execute'] },
+  shared?: { log?: AgentRunEvent[]; ack?: () => any },
+) {
   let emit: (e: ChatEvent) => void = () => {};
   const created: any[] = [];
   const submitted: Array<{ runId: string; body: ClientToolResultBody }> = [];
-  const log: AgentRunEvent[] = [];
+  const log: AgentRunEvent[] = shared?.log ?? [];
   const state = { runId: 'r1' as string | null, eventCalls: 0 };
   const manager = {
     getActiveAgentRunId: async () => state.runId,
@@ -158,7 +164,7 @@ function harness(provider: Partial<ClientToolsProvider> & { execute: ClientTools
       },
       submitClientToolResult: async (runId: string, body: ClientToolResultBody) => {
         submitted.push({ runId, body });
-        return { status: 'applied' as const };
+        return shared?.ack ? shared.ack() : { status: 'applied' as const };
       },
     }),
     getMessages: async () => [],
@@ -388,5 +394,140 @@ describe('ConversationStore client call recovery', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Ownership survives a replaced store (same tab) and still excludes other tabs
+// ---------------------------------------------------------------------------
+
+function fakeSessionStorage(): Storage {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+    clear: () => m.clear(),
+    key: (i: number) => [...m.keys()][i] ?? null,
+    get length() { return m.size; },
+  } as Storage;
+}
+
+describe('client call ownership across stores', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('a NEW store in the same tab answers a call its predecessor sent, found on construction', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('sessionStorage', fakeSessionStorage());
+      const log: AgentRunEvent[] = [];
+      const first = harness({ execute: async () => ({ ok: true }) }, { log });
+      await first.store.sendMessage('hello');
+      const cid = first.created[0].opts.clientId;
+      first.store.destroy(); // the app replaces the store (idle reconnect)
+      log.push(effectEv('s1', cid), openedEv('s1'));
+
+      const execute = vi.fn(async () => ({ ok: true }));
+      const second = harness({ execute }, { log });
+      await vi.advanceTimersByTimeAsync(10); // construction recovery
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(second.submitted[0].body.resume_key).toBe('client:s1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts the poll for a run already waiting, so a later call is answered', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('sessionStorage', fakeSessionStorage());
+      const log: AgentRunEvent[] = [];
+      const first = harness({ execute: async () => ({ ok: true }) }, { log });
+      await first.store.sendMessage('hello');
+      const cid = first.created[0].opts.clientId;
+      first.store.destroy();
+      log.push(effectEv('p1', cid), openedEv('p1'));
+      const execute = vi.fn(async () => ({ ok: true }));
+      const second = harness({ execute }, { log });
+      await vi.advanceTimersByTimeAsync(10);
+      log.push(effectEv('p2', cid), openedEv('p2'));
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(execute).toHaveBeenCalledTimes(2);
+      second.store.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not answer a call from another tab (different sessionStorage)", async () => {
+    vi.stubGlobal('sessionStorage', fakeSessionStorage());
+    const log: AgentRunEvent[] = [];
+    const tabA = harness({ execute: async () => ({ ok: true }) }, { log });
+    await tabA.store.sendMessage('hello');
+    const cidA = tabA.created[0].opts.clientId;
+    resetOwnClientIdState(); // tab B has its own memory ...
+    vi.stubGlobal('sessionStorage', fakeSessionStorage()); // ... and its own sessionStorage
+    log.push(effectEv('o1', cidA), openedEv('o1'));
+    const execute = vi.fn(async () => ({ ok: true }));
+    const tabB = harness({ execute }, { log });
+    await tabB.flush();
+    await tabB.store.recoverClientCalls();
+    await tabB.flush();
+    expect(execute).not.toHaveBeenCalled();
+    expect(tabB.submitted).toHaveLength(0);
+  });
+
+  it('works without sessionStorage (memory fallback keeps the same-tab guarantee)', async () => {
+    vi.stubGlobal('sessionStorage', undefined);
+    const log: AgentRunEvent[] = [];
+    const first = harness({ execute: async () => ({ ok: true }) }, { log });
+    await first.store.sendMessage('hello');
+    const cid = first.created[0].opts.clientId;
+    first.store.destroy();
+    log.push(effectEv('m1', cid), openedEv('m1'));
+    const execute = vi.fn(async () => ({ ok: true }));
+    const second = harness({ execute }, { log });
+    await second.store.recoverClientCalls();
+    await second.flush();
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps only the newest 50 ids per conversation', async () => {
+    const { rememberOwnClientId, loadOwnClientIds } = await import('./stores/own-client-ids');
+    vi.stubGlobal('sessionStorage', fakeSessionStorage());
+    for (let i = 0; i < 60; i++) rememberOwnClientId('/c', `id-${i}`);
+    const ids = loadOwnClientIds('/c');
+    expect(ids.size).toBe(50);
+    expect(ids.has('id-59')).toBe(true);
+    expect(ids.has('id-9')).toBe(false);
+  });
+
+  it('never runs a call twice when the old store already took it', async () => {
+    const log: AgentRunEvent[] = [];
+    const executeOld = vi.fn(() => new Promise<{ ok: boolean }>(() => {})); // still running
+    const first = harness({ execute: executeOld }, { log });
+    await first.store.sendMessage('hello');
+    const cid = first.created[0].opts.clientId;
+    first.emit(first.callEvent({ call_id: 'd1', resume_key: 'client:d1' }));
+    first.store.destroy();
+    log.push(effectEv('d1', cid), openedEv('d1'));
+    const executeNew = vi.fn(async () => ({ ok: true }));
+    const second = harness({ execute: executeNew }, { log });
+    await second.store.recoverClientCalls();
+    await second.flush();
+    expect(executeOld).toHaveBeenCalledTimes(1);
+    expect(executeNew).not.toHaveBeenCalled();
+  });
+
+  it('treats a rejected answer for a no-longer-open request as quiet, not a failure', async () => {
+    const h = harness(
+      { execute: async () => ({ ok: true }) },
+      { ack: () => ({ status: 'rejected', reason: 'request_not_open' }) },
+    );
+    await h.store.sendMessage('hello');
+    h.emit(h.callEvent());
+    await h.flush();
+    expect(h.store.getSnapshot().activeToolCalls[0].status).toBe('completed');
   });
 });
