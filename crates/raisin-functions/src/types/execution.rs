@@ -57,6 +57,15 @@ pub struct FunctionCaller {
     /// arrive over a client connection, and for transports that do not set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<String>,
+    /// The path of the function that made this NESTED call
+    /// (`raisin.functions.call`), e.g. `/lib/studio/builder/try-code`: the
+    /// IMMEDIATE caller, not the chain. Set by the engine from the calling
+    /// execution's own function node, never read from input, so a system
+    /// helper can refuse every caller but its own tool. Absent for any call
+    /// that did not come from another function. Read it as
+    /// `context.caller.caller_function`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_function: Option<String>,
 }
 
 impl FunctionCaller {
@@ -84,6 +93,7 @@ impl FunctionCaller {
             email: auth.email.clone(),
             nested: false,
             client_ip: None,
+            caller_function: None,
         }
     }
 
@@ -93,8 +103,24 @@ impl FunctionCaller {
     pub fn for_nested_call(parent: Option<&FunctionCaller>) -> Self {
         let mut caller = parent.cloned().unwrap_or_else(|| Self::from_auth(None));
         caller.nested = true;
+        // Only the immediate caller is ever named: a grandparent's mark does
+        // not travel, and `via` below re-sets it.
+        caller.caller_function = None;
         // The address belongs to the client connection, not to the job.
         caller.client_ip = None;
+        caller
+    }
+}
+
+impl FunctionCaller {
+    /// [`for_nested_call`](Self::for_nested_call), naming the function that
+    /// makes the call.
+    pub fn for_nested_call_from(
+        parent: Option<&FunctionCaller>,
+        calling_function: Option<&str>,
+    ) -> Self {
+        let mut caller = Self::for_nested_call(parent);
+        caller.caller_function = calling_function.map(str::to_string);
         caller
     }
 }
@@ -185,6 +211,12 @@ pub struct ExecutionContext {
     #[serde(default)]
     pub flow: Option<FlowRun>,
 
+    /// The path of the function node this execution runs (server-set), so a
+    /// nested `raisin.functions.call` can name its caller. `None` where no
+    /// function node is behind the execution.
+    #[serde(default)]
+    pub function_path: Option<String>,
+
     /// What the execution may touch beyond its input. Every runtime honours it
     /// (see [`ExecutionPolicy`]); it is never read from the function's input.
     #[serde(skip)]
@@ -272,9 +304,16 @@ impl ExecutionContext {
             allows_admin_escalation: false,
             caller: None,
             flow: None,
+            function_path: None,
             log_emitter: None,
             policy: ExecutionPolicy::Standard,
         }
+    }
+
+    /// Name the function node this execution runs.
+    pub fn with_function_path(mut self, path: impl Into<String>) -> Self {
+        self.function_path = Some(path.into());
+        self
     }
 
     /// Run under `policy` (see [`ExecutionPolicy`]).

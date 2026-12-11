@@ -200,9 +200,12 @@ pub fn create_function_call(
                 &tenant,
                 &repo,
                 &branch,
-                Some(&crate::types::FunctionCaller::for_nested_call(
-                    parent_caller.as_ref(),
-                )),
+                Some(&match parent_caller {
+                    // Already marked nested (and naming its calling function)
+                    // by the API; do not rebuild it and lose that.
+                    Some(c) if c.nested => c,
+                    other => crate::types::FunctionCaller::for_nested_call(other.as_ref()),
+                }),
             )
             .await
         })

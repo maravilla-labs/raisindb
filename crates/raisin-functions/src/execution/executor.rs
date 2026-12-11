@@ -406,6 +406,7 @@ where
         .with_input(input)
         .with_admin_escalation(requires_admin)
         .with_caller(Some(caller))
+        .with_function_path(function_path)
         .with_flow(flow.map(|f| crate::types::FlowRun {
             instance_id: f.instance_id,
             step_id: f.step_id,

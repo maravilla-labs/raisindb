@@ -1070,6 +1070,24 @@ mod caller_context {
     }
 
     #[test]
+    fn a_nested_callee_sees_its_immediate_calling_function() {
+        let parent = FunctionCaller::from_auth(Some(&AuthContext::for_user("identity-1")));
+        let b = FunctionCaller::for_nested_call_from(Some(&parent), Some("/lib/studio/a"));
+        let ctx = context_of(Some(b.clone()));
+        assert_eq!(ctx["caller"]["caller_function"], "/lib/studio/a");
+        // Called again from B: only the IMMEDIATE caller is named.
+        let c = FunctionCaller::for_nested_call_from(Some(&b), Some("/lib/studio/b"));
+        assert_eq!(c.caller_function.as_deref(), Some("/lib/studio/b"));
+        // A call from an execution with no function node names nobody, and
+        // never inherits the grandparent's name.
+        let d = FunctionCaller::for_nested_call_from(Some(&b), None);
+        assert!(d.caller_function.is_none());
+        // A direct invoke carries none, and none is serialized.
+        let direct = context_of(Some(parent));
+        assert!(direct["caller"].get("caller_function").is_none());
+    }
+
+    #[test]
     fn a_nested_call_from_a_run_with_no_caller_is_anonymous_but_nested() {
         let nested = FunctionCaller::for_nested_call(None);
         assert!(nested.nested && nested.anonymous && nested.user_id.is_none());
