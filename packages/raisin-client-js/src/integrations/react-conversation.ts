@@ -54,6 +54,7 @@ const INITIAL_SNAPSHOT: ConversationStoreSnapshot = {
   isStreaming: false,
   isWaiting: false,
   streamingText: '',
+  streamingThought: '',
   error: null,
   activeToolCalls: [],
   plans: [],
