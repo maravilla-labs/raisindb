@@ -288,6 +288,8 @@ impl GroqProvider {
             messages,
             temperature: request.temperature,
             max_tokens: request.max_tokens,
+            max_completion_tokens: request.max_completion_tokens,
+            reasoning_effort: request.reasoning_effort.clone(),
             tools: converted_tools,
             tool_choice,
             response_format,

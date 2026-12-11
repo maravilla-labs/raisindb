@@ -993,3 +993,23 @@ fn a_streamed_request_asks_for_usage() {
     assert!(plain.get("stream_options").is_none());
     assert!(plain.get("stream").is_none());
 }
+
+#[test]
+fn test_reasoning_effort_and_max_completion_tokens_serialization() {
+    use crate::types::{CompletionRequest, Message};
+
+    // Unset: neither key appears (default behavior unchanged).
+    let plain = CompletionRequest::new("m".to_string(), vec![Message::user("hi")]);
+    let body = serde_json::to_value(GroqProvider::build_chat_request(&plain, false)).unwrap();
+    assert!(body.get("reasoning_effort").is_none());
+    assert!(body.get("max_completion_tokens").is_none());
+
+    // Set: both are sent, max_tokens is untouched.
+    let mut req = plain.clone().with_max_tokens(100);
+    req.reasoning_effort = Some("none".to_string());
+    req.max_completion_tokens = Some(200);
+    let body = serde_json::to_value(GroqProvider::build_chat_request(&req, false)).unwrap();
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["max_completion_tokens"], 200);
+    assert_eq!(body["max_tokens"], 100);
+}

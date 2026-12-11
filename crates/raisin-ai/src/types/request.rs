@@ -32,6 +32,16 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
 
+    /// Upper bound on generated tokens INCLUDING reasoning, for OpenAI-style
+    /// providers that distinguish it from `max_tokens`. Sent only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_completion_tokens: Option<u32>,
+
+    /// Reasoning effort for OpenAI-compatible providers (`"none"`, `"low"`,
+    /// ...). Sent only when set; `None` leaves the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
     /// Optional tool definitions for agentic workflows
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ToolDefinition>>,
@@ -135,6 +145,8 @@ impl CompletionRequest {
             system: None,
             temperature: None,
             max_tokens: None,
+            max_completion_tokens: None,
+            reasoning_effort: None,
             tools: None,
             stream: false,
             response_format: None,
