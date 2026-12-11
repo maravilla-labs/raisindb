@@ -113,6 +113,8 @@ async fn test_tool_support_validation_with_unsupported_model() {
         )]),
         temperature: None,
         max_tokens: None,
+        max_completion_tokens: None,
+        reasoning_effort: None,
         system: None,
         stream: false,
         response_format: None,

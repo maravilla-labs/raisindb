@@ -429,6 +429,10 @@ where
     // `load-skill` is offered — whatever global skills exist.
     let temperature = props.get_number("temperature").map(|n| n as f32);
     let max_tokens = props.get_number("max_tokens").map(|n| n as u32);
+    // An agent that switched thinking OFF asks for no reasoning; absent keeps
+    // the provider default.
+    let reasoning_effort =
+        (props.get_bool("thinking_enabled") == Some(false)).then(|| "none".to_string());
 
     let (mut tools, mut tool_path_map) =
         load_agent_tools(deps, &props, &ctx.tenant_id, &ctx.repo_id, &ctx.branch).await;
@@ -503,6 +507,8 @@ where
         tools: if tools.is_empty() { None } else { Some(tools) },
         temperature,
         max_tokens,
+        max_completion_tokens: None,
+        reasoning_effort,
         stream,
         response_format,
     };
