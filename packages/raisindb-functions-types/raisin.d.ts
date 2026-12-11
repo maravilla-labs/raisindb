@@ -538,6 +538,8 @@ declare namespace raisin {
   namespace functions {
     function execute(functionPath: string, arguments: any, context: any): Promise<any>;
     function call(functionPath: string, arguments: any): Promise<any>;
+    /** Call a function marked `execution: isolated`: no identity, no host calls; it sees only `arguments`. */
+    function callPure(functionPath: string, arguments: any): Promise<any>;
   }
 
   namespace http {

@@ -1165,6 +1165,29 @@ pub mod functions {
         crate::wire::decode_json_as(&raw)
     }
 
+    /// `raisin.functions.callPure` — registry method `functions_call_pure`.
+    pub fn call_pure(function_path: &str, arguments: impl ::serde::Serialize) -> crate::Result<::serde_json::Value> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(function_path)?,
+            ::serde_json::to_value(arguments)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("functions_call_pure", &args)?;
+        crate::wire::decode_json(&raw)
+    }
+
+    /// Typed form of `call_pure`. `T` is inferred from the binding site
+    /// (turbofish is unavailable when the method takes a JSON argument).
+    pub fn call_pure_as<T: ::serde::de::DeserializeOwned>(function_path: &str, arguments: impl ::serde::Serialize) -> crate::Result<T> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(function_path)?,
+            ::serde_json::to_value(arguments)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("functions_call_pure", &args)?;
+        crate::wire::decode_json_as(&raw)
+    }
+
     /// `raisin.functions.execute` — registry method `functions_execute`.
     pub fn execute(function_path: &str, arguments: impl ::serde::Serialize, context: impl ::serde::Serialize) -> crate::Result<::serde_json::Value> {
         let args = ::serde_json::Value::Array(vec![
