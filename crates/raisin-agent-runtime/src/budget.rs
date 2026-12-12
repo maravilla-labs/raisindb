@@ -86,19 +86,15 @@ pub fn check_before_op(
         })
 }
 
-/// What a run counts against its own budgets: its own usage, what finished
-/// children consumed, and what live children still hold reserved. A parent
-/// therefore cannot spend what it lent to a child, and a run tree as a whole
-/// stays inside the root's budgets.
+/// What a run counts against its own budgets: its own usage and what its
+/// finished children consumed. A live child's budgets are NOT set aside: a
+/// child bounds itself by its own budgets (carved from the parent's spare at
+/// admission), and holding them against the parent paused a parent that had
+/// spent 25 of 60 model calls the moment it spawned a 35-call child, while
+/// the child was still working (prod, 2026-12-12).
 pub fn tree_used(rec: &AgentRunRecord) -> RunUsage {
     let mut t = rec.usage.tree_total();
     t.consecutive_op_failures = rec.usage.consecutive_op_failures;
-    for link in rec.children.iter().filter(|l| l.is_live()) {
-        let r = &link.reserved;
-        t.operations += r.max_operations.unwrap_or(0);
-        t.model_calls += r.max_model_calls.unwrap_or(0);
-        t.input_tokens += r.max_total_tokens.unwrap_or(0);
-    }
     t
 }
 

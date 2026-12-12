@@ -364,10 +364,12 @@ async fn budget_exhaustion_fails_the_child_honestly() {
         Some(5),
         "an unspecified budget gets half the spare"
     );
+    // Live children's budgets are not set aside: the parent keeps its own
+    // spare while they work, and only what they actually spend counts.
     let prec = h.rec(&parent).await;
     assert_eq!(
         raisin_agent_runtime::budget::spare(&prec, T0).operations,
-        Some(4)
+        Some(10)
     );
 
     let child = out.child_run_id;
@@ -392,10 +394,10 @@ async fn budget_exhaustion_fails_the_child_honestly() {
     );
     let prec = h.rec(&parent).await;
     assert_eq!(prec.usage.child_operations, 1);
-    // The reservation is released; what the child used stays counted.
+    // What the child used counts against the parent (1 of 10).
     assert_eq!(
         raisin_agent_runtime::budget::spare(&prec, T0).operations,
-        Some(4)
+        Some(9)
     );
 
     // A parent with nothing left cannot lend anything.
