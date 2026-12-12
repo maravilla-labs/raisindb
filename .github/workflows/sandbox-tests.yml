@@ -1,0 +1,65 @@
+name: Sandbox tests
+
+# Manual only: runs the Rust suites of the crates the agent sandbox touches.
+#   gh workflow run sandbox-tests.yml -R maravilla-labs/raisindb --ref <branch>
+# Add `-f filter=<test name substring>` to narrow a run.
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: 'Optional test-name filter passed to every suite'
+        required: false
+        default: ''
+
+env:
+  CARGO_TERM_COLOR: always
+  BINDGEN_EXTRA_CLANG_ARGS: "-D__STDC_NO_ATOMICS__"
+  SKIP_ADMIN_BUILD: '1'
+
+jobs:
+  sandbox:
+    name: Agent sandbox suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # Must match rust-toolchain.toml (see the Format job in ci.yml).
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.1
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libleptonica-dev libtesseract-dev clang pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sandbox-tests
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: ai-tools JavaScript suites
+        run: node --test builtin-packages/ai-tools/tests/*.test.mjs
+
+      # --no-fail-fast per crate so one red suite does not hide the others.
+      - name: Rust suites
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          status=0
+          for crate in raisin-storage raisin-agent-runtime raisin-functions raisin-sql-execution raisin-rocksdb; do
+            echo "::group::cargo test -p $crate"
+            cargo test -p "$crate" --no-fail-fast -- $FILTER || status=1
+            echo "::endgroup::"
+            df -h / | tail -1
+          done
+          exit $status
