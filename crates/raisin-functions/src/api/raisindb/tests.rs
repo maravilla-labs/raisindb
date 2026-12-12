@@ -1223,3 +1223,153 @@ async fn admin_reads_escalate_only_when_declared() {
         .await;
     assert_eq!(sql.unwrap(), "caller");
 }
+
+// ========== Agent sandbox branch confinement ==========
+
+mod sandbox {
+    use super::*;
+    use crate::api::FunctionApi;
+    use serde_json::json;
+
+    fn api_on(branch: &str) -> RaisinFunctionApi {
+        let ctx = ExecutionContext::new("tenant1", "repo1", branch, "test-user");
+        RaisinFunctionApi::new(
+            ctx,
+            NetworkPolicy {
+                http_enabled: true,
+                allowed_urls: vec!["https://example.com/*".to_string()],
+                ..Default::default()
+            },
+            RaisinFunctionApiCallbacks::default(),
+        )
+    }
+
+    fn is_sandbox_refusal(err: &raisin_error::Error) -> bool {
+        matches!(err, raisin_error::Error::Forbidden(m) if m.contains("agent sandbox branch"))
+    }
+
+    /// Everything the engine cannot keep inside a branch is refused, by name.
+    #[tokio::test]
+    async fn what_cannot_be_confined_is_refused_on_a_sandbox_branch() {
+        let api = api_on("agent_sandbox/helper");
+        let msg = json!({ "to": ["a@example.com"], "subject": "s", "text": "t" });
+        let refused = vec![
+            ("email_send", api.email_send(msg).await.err()),
+            (
+                "scheduler_schedule",
+                api.scheduler_schedule(json!({})).await.err(),
+            ),
+            ("scheduler_cancel", api.scheduler_cancel("k").await.err()),
+            ("scheduler_list", api.scheduler_list(json!({})).await.err()),
+            ("scheduler_get", api.scheduler_get("k").await.err()),
+            ("flow_run", api.flow_run("/flows/x", json!({})).await.err()),
+            (
+                "agent_runs_call",
+                api.agent_runs_call("create", json!({})).await.err(),
+            ),
+            (
+                "node_dev_call",
+                api.node_dev_call("x", json!({})).await.err(),
+            ),
+            (
+                "packages_call",
+                api.packages_call("x", json!({})).await.err(),
+            ),
+            ("plugin_call", api.plugin_call("x", json!({})).await.err()),
+            (
+                "platform_hook",
+                api.platform_hook("x", json!({})).await.err(),
+            ),
+            (
+                "identity_update",
+                api.identity_update("id", json!({})).await.err(),
+            ),
+            (
+                "integrations_sync_now",
+                api.integrations_sync_now("m", None).await.err(),
+            ),
+            (
+                "branch_copy_nodes",
+                api.branch_copy_nodes("agent_sandbox/helper", "main", json!({}))
+                    .await
+                    .err(),
+            ),
+            (
+                "imap_list_mailboxes",
+                api.imap_list_mailboxes(json!({})).await.err(),
+            ),
+            (
+                "http POST",
+                api.http_request("POST", "https://example.com/x", json!({}))
+                    .await
+                    .err(),
+            ),
+            (
+                "conversation event",
+                api.emit_event("conversation:message", json!({ "channel": "c" }))
+                    .await
+                    .err(),
+            ),
+        ];
+        for (name, err) in refused {
+            let err = err.unwrap_or_else(|| panic!("{name} must be refused on a sandbox branch"));
+            assert!(is_sandbox_refusal(&err), "{name}: wrong refusal: {err}");
+        }
+    }
+
+    /// Reads and everything a branch holds stay available: the refusal is
+    /// narrow, and an unconfigured callback is a different error.
+    #[tokio::test]
+    async fn reads_and_branch_scoped_calls_are_not_refused() {
+        let api = api_on("agent_sandbox/helper");
+        for (name, res) in [
+            (
+                "http GET",
+                api.http_request("GET", "https://example.com/x", json!({}))
+                    .await
+                    .err(),
+            ),
+            (
+                "http HEAD",
+                api.http_request("head", "https://example.com/x", json!({}))
+                    .await
+                    .err(),
+            ),
+            (
+                "plain event",
+                api.emit_event("custom:thing", json!({})).await.err(),
+            ),
+            (
+                "branch_diff",
+                api.branch_diff("agent_sandbox/helper", "main").await.err(),
+            ),
+            (
+                "function_call",
+                api.function_call("/lib/x", json!({})).await.err(),
+            ),
+        ] {
+            if let Some(err) = res {
+                assert!(
+                    !is_sandbox_refusal(&err),
+                    "{name} must not be a sandbox refusal: {err}"
+                );
+            }
+        }
+    }
+
+    /// Off a sandbox branch nothing changes.
+    #[tokio::test]
+    async fn main_is_untouched_by_the_guard() {
+        let api = api_on("main");
+        let err = api
+            .scheduler_schedule(json!({}))
+            .await
+            .expect_err("the unconfigured callback still errors");
+        assert!(!is_sandbox_refusal(&err), "{err}");
+        let err = api
+            .http_request("POST", "https://example.com/x", json!({}))
+            .await
+            .err();
+        assert!(err.map_or(true, |e| !is_sandbox_refusal(&e)));
+    }
+}

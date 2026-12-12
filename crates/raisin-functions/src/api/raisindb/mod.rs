@@ -178,6 +178,23 @@ impl RaisinFunctionApi {
         self
     }
 
+    /// Refuse `what` when this execution runs on an agent sandbox branch.
+    ///
+    /// A sandbox branch confines everything stored in a branch (nodes, SQL,
+    /// transactions, locks and inventory, secrets, tasks, triggers). What the
+    /// engine cannot keep inside a branch (mail, schedules, flows, runs,
+    /// identities, plugins, outbound writes) would act on real state, so it is
+    /// refused here, the one door every runtime's host call goes through.
+    pub(crate) fn refuse_on_sandbox(&self, what: &str) -> Result<()> {
+        if raisin_storage::agent_sandbox::is_agent_sandbox(&self.context.branch) {
+            return Err(raisin_error::Error::Forbidden(format!(
+                "{what} is not available on an agent sandbox branch ({}): it cannot be kept inside the branch",
+                self.context.branch
+            )));
+        }
+        Ok(())
+    }
+
     /// Get captured logs
     pub fn get_logs(&self) -> Vec<LogEntry> {
         self.logs.lock().unwrap().clone()
@@ -320,12 +337,17 @@ impl FunctionApi for RaisinFunctionApi {
     // ========== HTTP Operations ==========
 
     async fn http_request(&self, method: &str, url: &str, options: Value) -> Result<Value> {
+        // Reading is harmless; anything that writes to the outside world is not.
+        if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
+            self.refuse_on_sandbox("raisin.http (only GET and HEAD)")?;
+        }
         self.impl_http_request(method, url, options).await
     }
 
     // ========== Plugin Bindings ==========
 
     async fn plugin_call(&self, method: &str, args: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.plugins")?;
         // Trusted-core dispatch: look the method up in the registered plugin
         // handlers. NO network_policy gate — plugin bindings are the sanctioned
         // path to internal services (the callback holds the endpoint/creds).
@@ -349,6 +371,9 @@ impl FunctionApi for RaisinFunctionApi {
     // ========== Event Operations ==========
 
     async fn emit_event(&self, event_type: &str, data: Value) -> Result<()> {
+        if event_type.starts_with("conversation:") {
+            self.refuse_on_sandbox("raisin.events.emit (conversation events)")?;
+        }
         self.impl_emit_event(event_type, data).await
     }
 
@@ -474,46 +499,55 @@ impl FunctionApi for RaisinFunctionApi {
     // ========== Flow Operations ==========
 
     async fn flow_run(&self, flow_path: &str, input: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.flows.run")?;
         self.impl_flow_run(flow_path, input).await
     }
 
     // ========== Durable Agent Runs ==========
 
     async fn agent_runs_call(&self, method: &str, args: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.agentRuns")?;
         self.impl_agent_runs_call(method, args).await
     }
 
     // ========== Node Development Surface ==========
 
     async fn node_dev_call(&self, method: &str, args: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.nodeDev")?;
         self.impl_node_dev_call(method, args).await
     }
 
     // ========== Package Builds ==========
 
     async fn packages_call(&self, method: &str, args: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.packages")?;
         self.impl_packages_call(method, args).await
     }
 
     // ========== Scheduled Invocation Operations ==========
 
     async fn scheduler_schedule(&self, request: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.scheduler.schedule")?;
         self.impl_scheduler_schedule(request).await
     }
 
     async fn platform_hook(&self, name: &str, payload: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.platform")?;
         self.impl_platform_hook(name, payload).await
     }
 
     async fn scheduler_cancel(&self, job_id_or_key: &str) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.scheduler.cancel")?;
         self.impl_scheduler_cancel(job_id_or_key).await
     }
 
     async fn scheduler_list(&self, filter: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.scheduler.list")?;
         self.impl_scheduler_list(filter).await
     }
 
     async fn scheduler_get(&self, job_id_or_key: &str) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.scheduler.get")?;
         self.impl_scheduler_get(job_id_or_key).await
     }
 
@@ -533,6 +567,7 @@ impl FunctionApi for RaisinFunctionApi {
         target_branch: &str,
         opts: Value,
     ) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.branches.copyNodes")?;
         self.impl_branch_copy_nodes(source_branch, target_branch, opts)
             .await
     }
@@ -839,6 +874,7 @@ impl FunctionApi for RaisinFunctionApi {
     // ========== Integration / Mount Operations ==========
 
     async fn integrations_sync_now(&self, mount_id: &str, mode: Option<&str>) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.integrations.syncNow")?;
         self.impl_integrations_sync_now(mount_id, mode).await
     }
 
@@ -850,10 +886,12 @@ impl FunctionApi for RaisinFunctionApi {
         since_uid: i64,
         opts: Option<Value>,
     ) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.imap")?;
         self.impl_imap_fetch_since(conn, since_uid, opts).await
     }
 
     async fn imap_list_mailboxes(&self, conn: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.imap")?;
         self.impl_imap_list_mailboxes(conn).await
     }
 
@@ -863,12 +901,14 @@ impl FunctionApi for RaisinFunctionApi {
         uid: i64,
         opts: Option<Value>,
     ) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.imap")?;
         self.impl_imap_fetch_message(conn, uid, opts).await
     }
 
     // ========== Email (native transactional email) ==========
 
     async fn email_send(&self, message: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.email.send")?;
         self.impl_email_send(message).await
     }
 
@@ -883,6 +923,7 @@ impl FunctionApi for RaisinFunctionApi {
     }
 
     async fn identity_update(&self, id: &str, patch: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.identities.update")?;
         self.impl_identity_update(id, patch).await
     }
 

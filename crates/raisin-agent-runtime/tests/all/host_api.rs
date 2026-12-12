@@ -320,6 +320,35 @@ async fn only_an_admin_caller_may_create_a_run_on_behalf_of_a_user() {
 }
 
 #[tokio::test]
+async fn only_a_system_caller_may_route_tool_calls_to_a_sandbox() {
+    let h = Harness::manual();
+    let (host, _exec) = host(&h);
+    let mut req = create_req(false);
+    req.as_agent = Some("functions:/agents/helper".into());
+    req.executor_config = Some(json!({ "tool_sandbox": { "tools": ["/lib/mine/search"] } }));
+    // A person cannot turn it on for their own run.
+    let err = api::create(&host, "t1", "repo", &alice(), req.clone())
+        .await
+        .expect_err("a non-admin caller must be refused");
+    assert_eq!(err.status, 403);
+    // A system caller (the agent's own trigger) can.
+    let system = Caller {
+        id: "system".into(),
+        admin: true,
+    };
+    api::create(&host, "t1", "repo", &system, req.clone())
+        .await
+        .unwrap();
+    // Without the key, nothing changes for anyone.
+    let mut plain = req;
+    plain.subject.path = "/chat/3".into();
+    plain.executor_config = Some(json!({ "model_turn_function": "/x" }));
+    api::create(&host, "t1", "repo", &alice(), plain)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn by_subject_finds_every_run_of_a_conversation_newest_first() {
     let h = Harness::manual();
     let (host, _) = host(&h);

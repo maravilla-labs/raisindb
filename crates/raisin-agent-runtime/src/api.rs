@@ -228,6 +228,21 @@ pub async fn create(
             ..w
         }),
     };
+    // Routing a run's tool calls to an agent's sandbox branch (the executor
+    // derives the branch from the agent reference) is a system decision: the
+    // agent's configuration turns it on, never the person talking to it.
+    if !caller.admin
+        && req
+            .executor_config
+            .as_ref()
+            .is_some_and(|c| c.get("tool_sandbox").is_some())
+    {
+        return Err(ApiError::new(
+            403,
+            "forbidden",
+            "only a system caller may route a run's tool calls to a sandbox branch",
+        ));
+    }
     let reducer = match &req.reducer {
         Some(spec) => Some(
             host.reducers()

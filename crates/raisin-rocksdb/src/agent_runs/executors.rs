@@ -79,13 +79,28 @@ impl FunctionCaller {
         Self { functions }
     }
 
-    /// Run `path` on `input` under `auth`; `Err` is a failure message.
+    /// Run `path` on `input` under `auth` on the run's own branch; `Err` is a
+    /// failure message.
     pub async fn call(
         &self,
         ctx: &ExecContext,
         auth: AuthContext,
         path: &str,
         input: Value,
+    ) -> Result<Value, String> {
+        self.call_on(ctx, auth, path, input, &ctx.scope.branch)
+            .await
+    }
+
+    /// [`Self::call`] on `branch`: the function, its helpers and everything it
+    /// reads or writes resolve there (see [`sandbox_target`]).
+    pub async fn call_on(
+        &self,
+        ctx: &ExecContext,
+        auth: AuthContext,
+        path: &str,
+        input: Value,
+        branch: &str,
     ) -> Result<Value, String> {
         let execution_id = execution_id(ctx);
         // A stop reaches the function's own I/O: the runtime gives up on any
@@ -98,7 +113,7 @@ impl FunctionCaller {
             input,
             ctx.scope.tenant_id.clone(),
             ctx.scope.repo_id.clone(),
-            ctx.scope.branch.clone(),
+            branch.to_string(),
             "functions".to_string(),
             Some(auth),
             None,
@@ -111,6 +126,38 @@ impl FunctionCaller {
             Err(result.error.unwrap_or_else(|| "function failed".into()))
         }
     }
+}
+
+/// The branch a tool call runs on: the agent's sandbox branch when the run was
+/// created with `executor_config.tool_sandbox.tools` naming this tool, else
+/// `None` (the run's own branch).
+///
+/// The name is NEVER taken from the configuration: it is derived from the
+/// run's own agent reference, so a run can reach its own agent's sandbox and
+/// no other branch. Harness functions (the projection, the client-tool relay,
+/// the model turn) are not in the list and stay on the run's branch, where the
+/// conversation lives.
+fn sandbox_target(ctx: &ExecContext, tool: &str) -> Result<Option<String>, String> {
+    let Some(sandbox) = ctx
+        .executor_config
+        .as_ref()
+        .and_then(|c| c.get("tool_sandbox"))
+        .filter(|s| s.is_object())
+    else {
+        return Ok(None);
+    };
+    let listed = sandbox
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| tools.iter().any(|t| t.as_str() == Some(tool)));
+    if !listed {
+        return Ok(None);
+    }
+    ctx.agent_ref
+        .as_deref()
+        .and_then(raisin_storage::agent_sandbox::agent_sandbox_branch)
+        .map(Some)
+        .ok_or_else(|| "the run's agent names no sandbox branch".to_string())
 }
 
 /// The id an operation's function call executes under: made here, by the
@@ -305,6 +352,27 @@ impl FunctionOperationExecutor {
     }
 }
 
+impl FunctionOperationExecutor {
+    /// The sandbox branch must exist and accept writes: a tool never silently
+    /// falls back to main when its sandbox is missing.
+    async fn sandbox_ready(&self, ctx: &ExecContext, branch: &str) -> Result<(), String> {
+        use raisin_storage::{BranchRepository, Storage};
+        match self
+            .storage
+            .branches()
+            .get_branch(&ctx.scope.tenant_id, &ctx.scope.repo_id, branch)
+            .await
+        {
+            Ok(Some(b)) if !b.protected => Ok(()),
+            Ok(Some(_)) => Err(format!("the sandbox branch '{branch}' is protected")),
+            Ok(None) => Err(format!("the sandbox branch '{branch}' does not exist")),
+            Err(e) => Err(format!(
+                "the sandbox branch '{branch}' could not be read: {e}"
+            )),
+        }
+    }
+}
+
 #[async_trait]
 impl OperationExecutor for FunctionOperationExecutor {
     async fn execute(&self, ctx: ExecContext) -> OperationResult {
@@ -323,8 +391,20 @@ impl OperationExecutor for FunctionOperationExecutor {
                     return failed(OpOutcome::Failed, "tool_error", "operation names no tool");
                 };
                 let args = input.get("args").cloned().unwrap_or_else(|| json!({}));
+                let branch = match sandbox_target(&ctx, tool) {
+                    Ok(None) => ctx.scope.branch.clone(),
+                    Ok(Some(branch)) => match self.sandbox_ready(&ctx, &branch).await {
+                        Ok(()) => branch,
+                        Err(message) => {
+                            return failed(OpOutcome::Blocked, "sandbox_unavailable", message)
+                        }
+                    },
+                    Err(message) => {
+                        return failed(OpOutcome::Blocked, "sandbox_unavailable", message)
+                    }
+                };
                 let tracked = raisin_storage::jobs::ai_usage::track(&execution_id(&ctx));
-                let called = self.caller.call(&ctx, auth, tool, args).await;
+                let called = self.caller.call_on(&ctx, auth, tool, args, &branch).await;
                 let usage = tracked.take();
                 let mut result = match called {
                     Ok(output) => tool_result(ctx.op.op_id.as_str(), output),
@@ -840,6 +920,142 @@ mod tool_usage_tests {
         let mut no_subject = ctx("fc_1", 1);
         no_subject.subject = None;
         record_tool_usage(&storage, &no_subject, "/lib/t", &usage()).await;
+    }
+
+    // ---- agent sandbox routing ----
+
+    use std::sync::Mutex;
+
+    /// An executor whose function callback records the branch it was asked to
+    /// run on, as `(function path, branch)`.
+    fn recording_executor(
+        storage: &Arc<RocksDBStorage>,
+        seen: Arc<Mutex<Vec<(String, String)>>>,
+    ) -> FunctionOperationExecutor {
+        let callback: FunctionExecutorCallback = Arc::new(
+            move |path, _exec, _input, _tenant, _repo, branch, _ws, _auth, _log| {
+                seen.lock().unwrap().push((path, branch));
+                Box::pin(async move {
+                    Ok(crate::FunctionExecutionResult {
+                        execution_id: "e".into(),
+                        success: true,
+                        result: Some(json!({ "ok": true })),
+                        error: None,
+                        duration_ms: 0,
+                        logs: vec![],
+                    })
+                })
+            },
+        );
+        let caller = FunctionCaller::new(callback);
+        FunctionOperationExecutor::new(
+            storage.clone(),
+            caller.clone(),
+            Arc::new(FunctionModelTurnExecutor::new(caller, "/model-turn")),
+        )
+    }
+
+    fn tool_ctx(tool: &str, sandbox_tools: &[&str]) -> ExecContext {
+        let mut c = ctx("fc_1", 1);
+        c.principal = Principal {
+            kind: raisin_agent_runtime::ids::PrincipalKind::System,
+            id: "system".into(),
+            on_behalf_of: None,
+        };
+        c.agent_ref = Some("functions:/agents/helper".into());
+        c.op.input = Some(json!({ "tool": tool, "args": {} }));
+        c.executor_config = Some(json!({ "tool_sandbox": { "tools": sandbox_tools } }));
+        c
+    }
+
+    async fn make_branch(storage: &Arc<RocksDBStorage>, name: &str, protected: bool) {
+        storage
+            .branches()
+            .create_branch("t", "repo", name, "system", None, None, protected, false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listed_tool_runs_on_the_agents_sandbox_and_everything_else_stays_on_the_run_branch()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage(&dir).await;
+        make_branch(&storage, "agent_sandbox/helper", false).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let exec = recording_executor(&storage, seen.clone());
+
+        let r = exec
+            .execute(tool_ctx("/lib/mine/search", &["/lib/mine/search"]))
+            .await;
+        assert_eq!(r.outcome, Some(OpOutcome::Succeeded));
+        // The projection (a harness function) is not in the list.
+        let r = exec
+            .execute(tool_ctx(
+                "/lib/raisin/ai/agent-run-project",
+                &["/lib/mine/search"],
+            ))
+            .await;
+        assert_eq!(r.outcome, Some(OpOutcome::Succeeded));
+        // No sandbox configured at all.
+        let mut plain = tool_ctx("/lib/mine/search", &[]);
+        plain.executor_config = None;
+        exec.execute(plain).await;
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                (
+                    "/lib/mine/search".to_string(),
+                    "agent_sandbox/helper".to_string()
+                ),
+                (
+                    "/lib/raisin/ai/agent-run-project".to_string(),
+                    "main".to_string()
+                ),
+                ("/lib/mine/search".to_string(), "main".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_protected_sandbox_blocks_the_call_and_never_falls_back_to_main() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage(&dir).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let exec = recording_executor(&storage, seen.clone());
+
+        let r = exec
+            .execute(tool_ctx("/lib/mine/search", &["/lib/mine/search"]))
+            .await;
+        assert_eq!(r.outcome, Some(OpOutcome::Blocked));
+        assert!(r.payload.unwrap().to_string().contains("does not exist"));
+
+        make_branch(&storage, "agent_sandbox/helper", true).await;
+        let r = exec
+            .execute(tool_ctx("/lib/mine/search", &["/lib/mine/search"]))
+            .await;
+        assert_eq!(r.outcome, Some(OpOutcome::Blocked));
+        assert!(seen.lock().unwrap().is_empty(), "nothing ran on any branch");
+    }
+
+    #[test]
+    fn the_branch_comes_from_the_agent_reference_never_from_the_configuration() {
+        let mut c = tool_ctx("/t", &["/t"]);
+        // A configuration that tries to name a branch is ignored.
+        c.executor_config = Some(json!({ "tool_sandbox": { "tools": ["/t"], "branch": "main" } }));
+        assert_eq!(
+            sandbox_target(&c, "/t").unwrap().as_deref(),
+            Some("agent_sandbox/helper")
+        );
+        // A run with no agent cannot have a sandbox.
+        c.agent_ref = None;
+        assert!(sandbox_target(&c, "/t").is_err());
+        // A tool not in the list is not routed.
+        assert_eq!(
+            sandbox_target(&tool_ctx("/t", &["/other"]), "/t").unwrap(),
+            None
+        );
     }
 }
 

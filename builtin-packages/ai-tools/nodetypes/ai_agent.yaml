@@ -405,6 +405,22 @@ properties:
         timeout_ms: 120000    # how long a call may wait, e.g. for a person to confirm it (default 120000, max 600000)
         read_timeout_ms: 60000  # how long a read-only call may wait (default 60000, max 600000)
 
+  - name: tool_sandbox
+    title: Run tools on a sandbox branch
+    type: Boolean
+    required: false
+    description: |
+      When true, this agent's own function tools run on its sandbox branch
+      `agent_sandbox/<agent key>` instead of the branch the conversation lives
+      on, so a trial can run helpers and functions for real without touching
+      main. The branch must exist (it is created and kept in sync by whoever
+      runs the trial); a call whose sandbox is missing or protected is blocked,
+      never run on main. The engine's own functions (plans, questions, memory,
+      the transcript) stay where the conversation is. On a sandbox branch,
+      whatever cannot be kept inside a branch (email, schedules, flows, runs,
+      identities, plugins, outbound HTTP other than GET) is refused. Visitor
+      runs never use it. Default false.
+
   - name: attachments
     title: Attachments
     type: Object

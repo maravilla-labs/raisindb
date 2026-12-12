@@ -139,6 +139,26 @@ export function nodeDevGrant(agentProps) {
   return clean.length ? { roots: clean } : null;
 }
 
+/** Functions under this path are the harness's own (plans, questions, memory, the transcript): they stay on the run's branch. */
+const SANDBOX_HARNESS_PREFIX = '/lib/raisin/ai/';
+
+/**
+ * The tools of an agent with `tool_sandbox: true` that run on the agent's
+ * sandbox branch (`agent_sandbox/<agent key>`): its own function tools, never
+ * the harness's. The BRANCH is not named here; the engine derives it from the
+ * run's agent, so a run can only reach its own agent's sandbox. A visitor's run
+ * never gets one. Null = no routing.
+ */
+export function toolSandbox(agentProps, tools, visitor) {
+  if (visitor || !agentProps || agentProps.tool_sandbox !== true) return null;
+  const paths = [];
+  for (const t of Array.isArray(tools) ? tools : []) {
+    const p = t && t.kind === 'function' && typeof t.function_path === 'string' ? t.function_path : '';
+    if (p && !p.startsWith(SANDBOX_HARNESS_PREFIX) && !paths.includes(p)) paths.push(p);
+  }
+  return paths.length ? { tools: paths } : null;
+}
+
 export function buildCreateRequest({ workspace, chatPath, chat, message, agentProps, agentRef, tools, plan, senderId, actingUser }) {
   const mode = getEffectiveExecutionMode(agentProps.execution_mode);
   const visitor = isVisitor(senderId);
@@ -146,6 +166,7 @@ export function buildCreateRequest({ workspace, chatPath, chat, message, agentPr
   // working grant for its operators, not for the open internet.
   const grant = visitor ? null : nodeDevGrant(agentProps);
   const agentName = chatPath.split('/')[2] || null;
+  const sandbox = toolSandbox(agentProps, tools, visitor);
   const baseBudgets = { ...DEFAULT_RUN_BUDGETS, ...(agentProps.run_budgets && typeof agentProps.run_budgets === 'object' ? agentProps.run_budgets : {}) };
   return {
     subject: { workspace, path: chatPath, ...(chat && chat.id ? { node_id: chat.id } : {}) },
@@ -174,6 +195,7 @@ export function buildCreateRequest({ workspace, chatPath, chat, message, agentPr
     budgets: visitor ? visitorBudgets(baseBudgets, agentProps, chat) : baseBudgets,
     executor_config: {
       ...(grant ? { node_dev: grant } : {}),
+      ...(sandbox ? { tool_sandbox: sandbox } : {}),
       model_turn_function: agentProps.model_turn_function || DEFAULT_MODEL_TURN_FUNCTION,
       workspace,
       chat_path: chatPath,

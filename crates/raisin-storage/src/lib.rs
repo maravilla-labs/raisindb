@@ -30,6 +30,7 @@
 //! - [`WorkspaceRepository`] - CRUD operations for workspaces
 //! - [`RegistryRepository`] - Multi-tenant deployment and tenant registration
 
+pub mod agent_sandbox;
 pub mod compound;
 pub mod fulltext;
 pub mod jobs;
