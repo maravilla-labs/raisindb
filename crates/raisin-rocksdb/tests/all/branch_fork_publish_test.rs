@@ -2286,6 +2286,7 @@ async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
     use raisin_models::auth::AuthContext;
     use raisin_models::nodes::properties::PropertyValue;
     use raisin_storage::transactional::{TransactionalContext, TransactionalStorage};
+    use raisin_storage::WorkspaceRepository;
 
     let t = TestStorage::new().await?;
     let storage = &t.storage;
@@ -2293,6 +2294,14 @@ async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
     let main = || StorageScope::new(TENANT, REPO, "main", WORKSPACE);
     let side = || StorageScope::new(TENANT, REPO, "side", WORKSPACE);
 
+    // A transaction validates node types against the workspace, so it must exist.
+    storage
+        .workspaces()
+        .put(
+            raisin_storage::RepoScope::new(TENANT, REPO),
+            raisin_models::workspace::Workspace::new(WORKSPACE.to_string()),
+        )
+        .await?;
     nodes
         .create(main(), make_node("/keep", "raisin:Page"), no_validation())
         .await?;
