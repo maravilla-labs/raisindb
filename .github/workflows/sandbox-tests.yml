@@ -1,9 +1,12 @@
 name: Sandbox tests
 
-# Manual only: runs the Rust suites of the crates the agent sandbox touches.
+# Runs the Rust suites of the crates the agent sandbox touches, on every push to
+# feat/agent-sandbox, or by hand once this file is on the default branch.
 #   gh workflow run sandbox-tests.yml -R maravilla-labs/raisindb --ref <branch>
 # Add `-f filter=<test name substring>` to narrow a run.
 on:
+  push:
+    branches: [feat/agent-sandbox]
   workflow_dispatch:
     inputs:
       filter:
