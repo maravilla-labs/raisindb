@@ -213,7 +213,20 @@ jobs:
 
       - name: Install system deps (macOS)
         if: runner.os == 'macOS'
-        run: brew install tesseract leptonica pkg-config zlib
+        # Intel runners get few prebuilt bottles, so brew builds much from
+        # source and then trips over files already in /usr/local while
+        # linking (python's idle3 broke v0.7.76). --overwrite settles link
+        # conflicts, a failed link alone must not fail the build, and the
+        # pkg-config check below is what decides whether the libraries are
+        # really there.
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          brew install --overwrite tesseract leptonica pkg-config zlib || echo "::warning::brew install reported an error, checking the libraries"
+          pkg-config --exists tesseract lept || { echo "::error::tesseract/leptonica not found by pkg-config"; exit 1; }
+          pkg-config --modversion tesseract lept
 
       - name: Install NASM (Windows)
         if: runner.os == 'Windows'
