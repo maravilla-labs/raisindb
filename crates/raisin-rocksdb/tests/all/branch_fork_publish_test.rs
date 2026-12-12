@@ -2278,9 +2278,15 @@ async fn cross_branch_copy_carries_referenced_node_types() -> Result<()> {
 /// diff: an edited existing node is `modified` (never `added`), a deleted one
 /// keeps the path it had, a node created on the branch is `added`, and a node
 /// created and deleted again on the branch does not show.
+///
+/// The branch's writes go through transactions, as every real write does: only
+/// a commit records the revision (and its changed nodes) the diff walks.
 #[tokio::test]
 async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
+    use raisin_models::auth::AuthContext;
     use raisin_models::nodes::properties::PropertyValue;
+    use raisin_storage::transactional::{TransactionalContext, TransactionalStorage};
+
     let t = TestStorage::new().await?;
     let storage = &t.storage;
     let nodes = storage.nodes();
@@ -2307,36 +2313,43 @@ async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
         )
         .await?;
 
-    // Edit /keep, delete /gone, add /fresh, add and remove /flash: all on `side`.
-    let mut keep = nodes
+    let keep = nodes
         .get_by_path(side(), "/keep", None)
         .await?
         .expect("forked node");
-    keep.properties
+    let gone = nodes
+        .get_by_path(side(), "/gone", None)
+        .await?
+        .expect("forked node");
+    let mut edited = keep.clone();
+    edited
+        .properties
         .insert("title".to_string(), PropertyValue::String("v2".to_string()));
-    nodes
-        .update(
-            side(),
-            keep,
-            raisin_storage::UpdateNodeOptions {
-                validate_schema: false,
-                allow_type_change: true,
-                operation_meta: None,
-            },
-        )
-        .await?;
-    nodes
-        .delete_by_path(side(), "/gone", DeleteNodeOptions::default())
-        .await?;
-    nodes
-        .create(side(), make_node("/fresh", "raisin:Page"), no_validation())
-        .await?;
-    nodes
-        .create(side(), make_node("/flash", "raisin:Page"), no_validation())
-        .await?;
-    nodes
-        .delete_by_path(side(), "/flash", DeleteNodeOptions::default())
-        .await?;
+    let fresh = make_node("/fresh", "raisin:Page");
+    let flash = make_node("/flash", "raisin:Page");
+
+    let commit_on_side = |message: &'static str| async move {
+        let tx = storage.begin_context().await?;
+        tx.set_tenant_repo(TENANT, REPO)?;
+        tx.set_branch("side")?;
+        tx.set_actor("test-user")?;
+        tx.set_message(message)?;
+        tx.set_auth_context(AuthContext::system())?;
+        tx.set_validate_schema(false)?;
+        Ok::<_, raisin_error::Error>(tx)
+    };
+
+    // Edit /keep, delete /gone, add /fresh and /flash in one commit...
+    let tx = commit_on_side("edit, delete, add").await?;
+    tx.put_node(WORKSPACE, &edited).await?;
+    tx.delete_node(WORKSPACE, &gone.id).await?;
+    tx.add_node(WORKSPACE, &fresh).await?;
+    tx.add_node(WORKSPACE, &flash).await?;
+    tx.commit().await?;
+    // ...and remove /flash again in the next.
+    let tx = commit_on_side("remove flash").await?;
+    tx.delete_node(WORKSPACE, &flash.id).await?;
+    tx.commit().await?;
 
     let diff = storage
         .branches_impl()
