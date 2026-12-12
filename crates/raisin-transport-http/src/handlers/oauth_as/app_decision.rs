@@ -241,7 +241,11 @@ pub async fn decide(
     // The app must still be on the repo's list: removing it from the config
     // ends pending sign-ins too.
     let still_allowed = find_client(&settings, &pending.client_id)
-        .map(|c| c.redirect_uris.contains(&pending.redirect_uri))
+        .map(|c| {
+            c.redirect_uris
+                .iter()
+                .any(|r| raisin_auth::authserver::redirect_allowed(r, &pending.redirect_uri))
+        })
         .unwrap_or(false);
     if !still_allowed {
         return refuse(

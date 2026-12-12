@@ -57,7 +57,10 @@ pub(super) async fn redeem(
         tenant_id,
         &entry.client_id,
         &entry.client_name,
-        &entry.redirect_uris,
+        &raisin_auth::authserver::app_redirect_uris(
+            &entry.redirect_uris,
+            req.redirect_uri.as_deref(),
+        ),
     );
 
     // Single use, PKCE, exact redirect, expiry, tenant: all in the server.

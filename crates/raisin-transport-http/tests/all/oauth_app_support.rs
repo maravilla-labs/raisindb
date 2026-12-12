@@ -434,3 +434,24 @@ pub(crate) async fn app_session_via_page(env: &Env, approver: &str) -> Value {
     assert_eq!(s, StatusCode::OK, "{body}");
     body
 }
+
+/// Replace the listed app client's redirect URIs.
+pub(crate) async fn set_app_redirects(env: &Env, uris: &[&str]) {
+    let value = PropertyValue::Array(vec![serde_json::from_value(json!({
+        "client_id": CLIENT,
+        "client_name": "Studio",
+        "redirect_uris": uris,
+    }))
+    .unwrap()]);
+    raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(AuthContext::system().as_operator())
+    .update_property_by_path(&format!("/config/repos/{REPO}"), "app_clients", value)
+    .await
+    .expect("rewrite redirects");
+}

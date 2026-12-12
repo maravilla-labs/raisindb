@@ -76,8 +76,9 @@ use std::sync::Arc;
 use raisin_locks::LockManagerHandle;
 
 pub use app::{
-    app_client, app_resource_url, clean_device_name, parse_app_resource, PendingAuthorization,
-    MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_CHARS, PENDING_AUTHORIZATION_TTL_SECONDS, PENDING_KIND,
+    app_client, app_redirect_uris, app_resource_url, clean_device_name, parse_app_resource,
+    redirect_allowed, PendingAuthorization, MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_CHARS,
+    PENDING_AUTHORIZATION_TTL_SECONDS, PENDING_KIND,
 };
 pub use authorize::{
     issue_authorization_code, validate_authorization_request, AuthorizationRequest, ResourceOwner,

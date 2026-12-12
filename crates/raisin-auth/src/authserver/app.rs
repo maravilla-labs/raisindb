@@ -72,6 +72,51 @@ pub fn app_resource_url(issuer: &str, repo: &str) -> String {
 /// may use only the authorization-code grant, and get no refresh grant from
 /// this server: the session they receive refreshes through the identity
 /// refresh endpoint.
+/// Does the registered redirect URI `registered` allow `requested`
+/// (RFC 8252 section 7.3)?
+///
+/// Exact string match, except for a registered `http` loopback IP literal
+/// (`http://127.0.0.1/cb`, `http://[::1]/cb`) with NO port: it allows any port
+/// on the request as long as scheme, host, path and query match exactly.
+/// `localhost` is a name, not a loopback literal, and stays exact.
+pub fn redirect_allowed(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    let (Ok(reg), Ok(req)) = (url::Url::parse(registered), url::Url::parse(requested)) else {
+        return false;
+    };
+    let loopback_literal = match reg.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    reg.scheme() == "http"
+        && loopback_literal
+        && reg.port().is_none()
+        && reg.username().is_empty()
+        && reg.password().is_none()
+        && req.scheme() == "http"
+        && req.host() == reg.host()
+        && req.username().is_empty()
+        && req.password().is_none()
+        && req.path() == reg.path()
+        && req.query() == reg.query()
+        && req.fragment().is_none()
+}
+
+/// The redirect URIs to register on the per-request app client: the listed
+/// ones, plus `requested` itself when a listed loopback entry allows it.
+pub fn app_redirect_uris(registered: &[String], requested: Option<&str>) -> Vec<String> {
+    let mut out = registered.to_vec();
+    if let Some(r) = requested {
+        if registered.iter().any(|g| redirect_allowed(g, r)) && !out.iter().any(|o| o == r) {
+            out.push(r.to_string());
+        }
+    }
+    out
+}
+
 pub fn app_client(
     tenant_id: &str,
     client_id: &str,
@@ -263,5 +308,54 @@ mod tests {
         assert!(!c.token_endpoint_auth_method.is_confidential());
         assert!(c.allows_redirect_uri("mstudio://cb"));
         assert!(!c.allows_redirect_uri("mstudio://cb/"));
+    }
+
+    #[test]
+    fn loopback_literals_match_any_port_and_nothing_else_loosens() {
+        let v4 = "http://127.0.0.1/callback";
+        let v6 = "http://[::1]/callback";
+        for ok in [
+            "http://127.0.0.1:53682/callback",
+            "http://127.0.0.1:1/callback",
+            "http://127.0.0.1/callback",
+        ] {
+            assert!(redirect_allowed(v4, ok), "{ok}");
+        }
+        assert!(redirect_allowed(v6, "http://[::1]:4000/callback"));
+        for bad in [
+            "http://127.0.0.1:53682/other",
+            "http://127.0.0.1:53682/callback/",
+            "http://127.0.0.1:53682/callback?x=1",
+            "https://127.0.0.1:53682/callback",
+            "http://127.0.0.2:53682/callback",
+            "http://localhost:53682/callback",
+            "http://[::1]:53682/callback",
+            "http://user@127.0.0.1:53682/callback",
+            "http://evil.example/callback",
+        ] {
+            assert!(!redirect_allowed(v4, bad), "{bad}");
+        }
+        // localhost is not loopback by the RFC: exact only.
+        assert!(!redirect_allowed(
+            "http://localhost/callback",
+            "http://localhost:53682/callback"
+        ));
+        // A registered port stays exact; custom schemes stay exact.
+        assert!(!redirect_allowed(
+            "http://127.0.0.1:53682/callback",
+            "http://127.0.0.1:53683/callback"
+        ));
+        assert!(!redirect_allowed("mstudio://cb", "mstudio://cb?x=1"));
+        // A non-loopback http redirect is never loosened.
+        assert!(!redirect_allowed(
+            "http://example.com/callback",
+            "http://example.com:81/callback"
+        ));
+        let uris = app_redirect_uris(&[v4.to_string()], Some("http://127.0.0.1:9/callback"));
+        assert_eq!(uris.len(), 2);
+        assert_eq!(
+            app_redirect_uris(&[v4.to_string()], Some("http://127.0.0.1:9/x")).len(),
+            1
+        );
     }
 }

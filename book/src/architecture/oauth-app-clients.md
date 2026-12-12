@@ -45,8 +45,13 @@ never an app client: the list fixes the `client_id`, the name the person reads a
 URIs, so a random client cannot ask for a full session under a name it picked. Remove an entry and
 the next request, including the code redemption of a sign-in already under way, is refused.
 
-Loopback redirects match the URI exactly, port included. List the port the app uses, or have the app
-bind a fixed one.
+Redirect URIs match exactly, with one exception, RFC 8252 section 7.3: a registered `http` loopback
+IP literal with **no port**, `http://127.0.0.1/callback` or `http://[::1]/callback`, matches a
+request whose redirect has **any port**, so an app can bind a free port at sign-in time. Scheme,
+host, path and query must still match exactly, and the code is redeemed only with the same redirect
+(port included) that started the sign-in. `localhost` is a name, not a loopback literal, so
+`http://localhost/cb` stays an exact match, as does a registered URI that names a port, a custom
+scheme and any non-loopback `http` URI.
 
 ## The flow
 
