@@ -263,7 +263,10 @@ export interface UploaderConfig {
   baseUrl: string;
   /** Auth manager for authentication */
   authManager: AuthManager;
-  /** Custom fetch implementation */
+  /**
+   * Custom fetch implementation. When given, chunks are sent with it (not XHR) even in a browser: a host that routes
+   * HTTP elsewhere (a native layer, a proxy) cannot see an XHR. Progress is then reported once per chunk.
+   */
   fetchImpl?: typeof fetch;
   /** Request timeout in milliseconds */
   requestTimeout?: number;
@@ -278,6 +281,8 @@ export class Uploader implements Upload {
   private readonly baseUrl: string;
   private readonly authManager: AuthManager;
   private readonly fetchImpl: typeof fetch;
+  /** Chunks go by XHR (live progress) only in a browser whose caller gave no `fetch` of its own. */
+  private readonly useXhr: boolean;
   private readonly requestTimeout: number;
 
   private readonly fileSource: FileSource;
@@ -307,6 +312,7 @@ export class Uploader implements Upload {
     this.baseUrl = config.baseUrl.replace(/\/$/, '');
     this.authManager = config.authManager;
     this.fetchImpl = callableFetch(config.fetchImpl);
+    this.useXhr = isBrowser() && !config.fetchImpl;
     this.requestTimeout = config.requestTimeout ?? 30000;
 
     this.fileSource = fileSource;
@@ -611,7 +617,7 @@ export class Uploader implements Upload {
 
     const chunkStartBytes = this.bytesUploaded;
 
-    if (isBrowser()) {
+    if (this.useXhr) {
       response = await uploadChunkXhr(
         url,
         chunk,

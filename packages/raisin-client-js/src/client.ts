@@ -144,6 +144,12 @@ export interface ClientOptions {
    * refresh token in storage. Concurrent callers share one call.
    */
   tokenRefresher?: () => Promise<{ accessToken: string; expiresAt?: number } | string | null>;
+  /**
+   * The `fetch` this client's HTTP calls use (default: the global one). A host that must send HTTP some other way (an
+   * app shell that routes it through a native layer, a test) passes it here. When it is set, uploads send their chunks
+   * with it too, instead of `XMLHttpRequest`; the only difference is that progress is reported per chunk.
+   */
+  fetch?: typeof fetch;
 }
 
 /**
@@ -185,7 +191,9 @@ export class RaisinClient extends EventEmitter {
   private authManager: AuthManager;
   private eventHandler: EventHandler;
   private _context: RequestContext;
-  private options: Required<Omit<ClientOptions, 'connection' | 'tokenStorage' | 'mode' | 'logLevel' | 'httpBaseUrl' | 'repository' | 'tokenRefresher'>>;
+  /** The caller's own `fetch`, when it gave one (see `ClientOptions.fetch`). */
+  private readonly customFetch?: typeof fetch;
+  private options: Required<Omit<ClientOptions, 'connection' | 'tokenStorage' | 'mode' | 'logLevel' | 'httpBaseUrl' | 'repository' | 'tokenRefresher' | 'fetch'>>;
   private _currentUser: CurrentUser | null = null;
   /** In-flight role re-resolve, used to coalesce concurrent refreshCurrentUser() calls. */
   #refreshingUser: Promise<void> | null = null;
@@ -224,6 +232,7 @@ export class RaisinClient extends EventEmitter {
 
   constructor(url: string, options: ClientOptions = {}) {
     super();
+    this.customFetch = options.fetch;
 
     // Configure log level if provided
     if (options.logLevel !== undefined) {
@@ -1402,7 +1411,7 @@ export class RaisinClient extends EventEmitter {
     }
 
     try {
-      return await fetch(url, { ...init, signal: controller.signal });
+      return await callableFetch(this.customFetch)(url, { ...init, signal: controller.signal });
     } catch (error) {
       if (
         error instanceof Error &&
@@ -2192,7 +2201,8 @@ export class RaisinClient extends EventEmitter {
       this._uploadManager = new UploadManager({
         baseUrl: this._httpBaseUrl,
         authManager: this.authManager,
-        fetchImpl: callableFetch(),
+        // Only a fetch the caller gave: that is what makes the uploader send chunks with fetch rather than XHR.
+        fetchImpl: this.customFetch,
         requestTimeout: this.options.requestTimeout,
       });
     }

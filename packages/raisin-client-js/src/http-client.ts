@@ -147,6 +147,8 @@ export class RaisinHttpClient extends EventEmitter {
   private _context: RequestContext;
   private options: Required<Omit<HttpClientOptions, 'tokenStorage' | 'fetch'>>;
   private fetchImpl: typeof fetch;
+  /** Set only when the caller passed `options.fetch`: uploads then send chunks with it instead of XHR. */
+  private customFetch?: typeof fetch;
   /** Monotonic JSON-RPC id counter for MCP requests. */
   private _mcpRequestId = 0;
   private _currentUser: CurrentUser | null = null;
@@ -174,6 +176,7 @@ export class RaisinHttpClient extends EventEmitter {
     this.authManager = new AuthManager(options.tokenStorage);
 
     // Use custom fetch or global fetch
+    this.customFetch = options.fetch;
     this.fetchImpl = callableFetch(options.fetch);
   }
 
@@ -753,7 +756,7 @@ export class RaisinHttpClient extends EventEmitter {
       this._uploadManager = new UploadManager({
         baseUrl: this.baseUrl,
         authManager: this.authManager,
-        fetchImpl: this.fetchImpl,
+        fetchImpl: this.customFetch,
         requestTimeout: this.options.requestTimeout,
       });
     }
