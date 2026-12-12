@@ -57,6 +57,11 @@ pub(crate) fn purge_branch_keys(
     if tenant.is_empty() || repo.is_empty() || branch.is_empty() {
         return Ok(Vec::new());
     }
+    // The range is built from the names with `\0`/`\x01` as bounds: a name
+    // carrying either (or any control byte) could reach into another branch.
+    raisin_storage::agent_sandbox::validate_key_name("tenant", tenant)?;
+    raisin_storage::agent_sandbox::validate_key_name("repository", repo)?;
+    raisin_storage::agent_sandbox::validate_key_name("branch", branch)?;
     let (lo, hi) = branch_range(tenant, repo, branch);
     let mut batch = WriteBatch::default();
     let mut purged = Vec::new();
@@ -201,5 +206,30 @@ mod tests {
         assert!(purge_branch_keys(storage.db(), "", "r", "main")
             .unwrap()
             .is_empty());
+    }
+
+    /// A name with a separator or control byte would widen the delete range
+    /// into a neighbor: refused, and the neighbor survives.
+    #[test]
+    fn a_name_with_a_separator_purges_nothing_and_the_neighbor_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = RocksDBConfig::default();
+        config.path = dir.path().to_path_buf();
+        let storage = RocksDBStorage::with_config(config).unwrap();
+        let db = storage.db();
+        let nodes = cf_handle(db, cf::NODES).unwrap();
+        db.put_cf(nodes, key("main", "k"), b"v").unwrap();
+        db.put_cf(nodes, key("main\0x", "k"), b"v").unwrap();
+
+        for (t, r, b) in [
+            ("t", "r", "main\0"),
+            ("t", "r", "a\0b"),
+            ("t", "r", "a\x01"),
+            ("t\0r", "x", "main"),
+            ("t", "r\0main", "x"),
+        ] {
+            assert!(purge_branch_keys(db, t, r, b).is_err(), "{t:?} {r:?} {b:?}");
+        }
+        assert_eq!(count(db, cf::NODES, "main"), 2);
     }
 }

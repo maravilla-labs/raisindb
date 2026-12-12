@@ -97,6 +97,7 @@ impl PhysicalPlanner {
             workspace,
             max_revision,
             filter,
+            branch_override,
             ..
         } = input
         {
@@ -106,7 +107,12 @@ impl PhysicalPlanner {
                 return Ok(Some(PhysicalPlan::CountScan {
                     tenant_id: self.default_tenant_id.to_string(),
                     repo_id: self.default_repo_id.to_string(),
-                    branch: self.default_branch.to_string(),
+                    // `WHERE __branch = 'X'` names the branch the rows are
+                    // counted on, exactly as the plain scan does (scan.rs).
+                    // Using the default here counted `main` for any branch.
+                    branch: branch_override
+                        .clone()
+                        .unwrap_or_else(|| self.default_branch.to_string()),
                     workspace: workspace.clone().unwrap_or_else(|| table.clone()),
                     max_revision: *max_revision,
                 }));

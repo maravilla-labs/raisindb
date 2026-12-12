@@ -1404,4 +1404,43 @@ mod sandbox {
         let e = api.node_apply_child_order("ws", "/p", "a", "b").await.err();
         assert!(!matches!(e, Some(raisin_error::Error::Forbidden(m)) if m.contains("sandbox")));
     }
+
+    /// `raisin.branches.reset`: system callers only, sandbox targets only,
+    /// never from inside a sandbox.
+    #[tokio::test]
+    async fn reset_is_for_system_callers_resetting_a_sandbox() {
+        use raisin_models::auth::AuthContext;
+        let with = |branch: &str, auth: AuthContext| {
+            let ctx =
+                ExecutionContext::new("tenant1", "repo1", branch, "test-user").with_auth(auth);
+            RaisinFunctionApi::new(
+                ctx,
+                NetworkPolicy::default(),
+                RaisinFunctionApiCallbacks::default(),
+            )
+        };
+        let forbidden =
+            |e: Option<raisin_error::Error>| matches!(e, Some(raisin_error::Error::Forbidden(_)));
+
+        // A user may not.
+        let user = with("main", AuthContext::for_user("editor-1"));
+        assert!(forbidden(
+            user.branch_reset("agent_sandbox/h", "main").await.err()
+        ));
+        // The system may not reset main, or anything that is not a sandbox.
+        let sys = with("main", AuthContext::system());
+        assert!(forbidden(
+            sys.branch_reset("main", "agent_sandbox/h").await.err()
+        ));
+        assert!(forbidden(sys.branch_reset("feature/x", "main").await.err()));
+        // A sandbox may not reset (itself or anything).
+        let inside = with("agent_sandbox/h", AuthContext::system());
+        assert!(forbidden(
+            inside.branch_reset("agent_sandbox/h", "main").await.err()
+        ));
+        // The system resetting a sandbox passes every guard: only the missing
+        // callback is left to stop it here.
+        let e = sys.branch_reset("agent_sandbox/h", "main").await.err();
+        assert!(matches!(e, Some(raisin_error::Error::Validation(m)) if m.contains("callback")));
+    }
 }

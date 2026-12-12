@@ -74,6 +74,7 @@ pub struct RaisinFunctionApiCallbacks {
     pub branch_diff: Option<BranchDiffCallback>,
     pub branch_compare: Option<BranchCompareCallback>,
     pub branch_copy_nodes: Option<BranchCopyNodesCallback>,
+    pub branch_reset: Option<BranchResetCallback>,
     pub integrations_sync_now: Option<IntegrationsSyncNowCallback>,
     pub scheduler_schedule: Option<SchedulerScheduleCallback>,
     pub scheduler_cancel: Option<SchedulerCancelCallback>,
@@ -356,6 +357,11 @@ impl RaisinFunctionApiCallbacks {
 
     pub fn with_scheduler_get(mut self, callback: SchedulerGetCallback) -> Self {
         self.scheduler_get = Some(callback);
+        self
+    }
+
+    pub fn with_branch_reset(mut self, callback: BranchResetCallback) -> Self {
+        self.branch_reset = Some(callback);
         self
     }
 

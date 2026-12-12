@@ -148,6 +148,10 @@ pub(crate) fn management_routes(state: &AppState) -> Router<AppState> {
             "/api/management/repositories/{tenant_id}/{repo_id}/branches/{name}/head",
             get(crate::handlers::branches::get_branch_head)
                 .put(crate::handlers::branches::update_branch_head),
+        )
+        .route(
+            "/api/management/repositories/{tenant_id}/{repo_id}/branches/{name}/reset",
+            post(crate::handlers::branches::reset_branch),
         );
 
     // Branch comparison and merge endpoints - RocksDB only

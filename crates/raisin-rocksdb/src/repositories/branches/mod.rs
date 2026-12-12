@@ -18,6 +18,7 @@ mod divergence;
 mod head;
 mod merge;
 mod purge;
+mod reset;
 
 pub(crate) use crud::HeadWrite;
 pub(crate) use head::lock_branch_record;

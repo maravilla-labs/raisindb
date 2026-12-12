@@ -464,6 +464,17 @@ pub type BranchCompareCallback = Arc<
         + Sync,
 >;
 
+/// Callback for `raisin.branches.reset(branch, fromBranch)`: the branch takes
+/// `fromBranch`'s data and head together. Returns the branch record.
+pub type BranchResetCallback = Arc<
+    dyn Fn(
+            String, // branch
+            String, // from_branch
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Callback for `raisin.branches.copyNodes(sourceBranch, targetBranch, opts)`.
 ///
 /// Copies a node set (optionally recursive) from one branch onto another,

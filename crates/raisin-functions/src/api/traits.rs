@@ -543,6 +543,17 @@ pub trait FunctionApi: Send + Sync {
         )))
     }
 
+    /// Reset an agent sandbox branch to another branch's current state (its
+    /// data and head together). System callers only, and only for
+    /// `agent_sandbox/*` targets. Returns the branch record.
+    async fn branch_reset(&self, branch: &str, from_branch: &str) -> Result<Value> {
+        let _ = from_branch;
+        Err(raisin_error::Error::Validation(format!(
+            "Branch reset is not available in this runtime (branch: {})",
+            branch
+        )))
+    }
+
     // ========== Transaction Operations ==========
 
     /// Begin a new transaction, returns transaction ID

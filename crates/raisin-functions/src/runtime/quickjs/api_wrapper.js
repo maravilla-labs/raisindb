@@ -694,6 +694,15 @@ globalThis.raisin = {
             }
             return r;
         },
+        // Reset an agent sandbox branch to fromBranch's current state: its
+        // data and head are replaced together (system callers only).
+        reset: (branch, fromBranch) => {
+            const r = __call('branches_reset', [branch, fromBranch]);
+            if (r && r.error) {
+                throw new Error(r.message || r.error);
+            }
+            return r;
+        },
         // Copy a node set from sourceBranch onto targetBranch (branch
         // promotion): node ids preserved, one atomic commit on the target.
         // opts: { workspace, roots: [paths], recursive? (default true),

@@ -70,6 +70,11 @@ impl BranchRepository for BranchRepositoryImpl {
             description,
         } = options;
 
+        // Names become key bytes; see `validate_key_name`.
+        raisin_storage::agent_sandbox::validate_key_name("tenant", tenant_id)?;
+        raisin_storage::agent_sandbox::validate_key_name("repository", repo_id)?;
+        raisin_storage::agent_sandbox::validate_key_name("branch", branch_name)?;
+
         // The branch to COPY FROM. Falls back to the upstream when no source was
         // named — that is what the positional `create_branch` means — and to
         // `main` only when neither was given.
@@ -531,7 +536,19 @@ impl BranchRepository for BranchRepositoryImpl {
             )));
         }
 
-        // Unconditional (deliberate rollback/reset) - commits use update_head.
+        // The head is a pointer into the branch's OWN keys. Moving it backwards
+        // is consistent (entries above it are simply not visible) and is the
+        // deliberate rollback this call is for. Moving it FORWARD to a revision
+        // the branch holds no data for makes the pointer and the data disagree:
+        // reads still return the old data while `compare` reports no
+        // difference. That is what `reset_branch` (data and pointer together)
+        // is for.
+        if new_head > branch.head && branch.head != HLC::new(0, 0) {
+            return Err(raisin_error::Error::Validation(format!(
+                "Cannot move the head of branch '{branch_name}' forward: the branch holds no data \
+                 for that revision. Use reset_branch to take another branch's state."
+            )));
+        }
         branch.head = new_head;
 
         let key = keys::branch_key(tenant_id, repo_id, branch_name);
@@ -563,6 +580,17 @@ impl BranchRepository for BranchRepositoryImpl {
         }
 
         Ok(())
+    }
+
+    async fn reset_branch(
+        &self,
+        tenant_id: &str,
+        repo_id: &str,
+        branch_name: &str,
+        from_branch: &str,
+    ) -> Result<Branch> {
+        self.reset_branch_impl(tenant_id, repo_id, branch_name, from_branch)
+            .await
     }
 
     async fn set_upstream_branch(

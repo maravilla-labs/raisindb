@@ -41,6 +41,26 @@ pub fn agent_sandbox_branch(agent_ref: &str) -> Option<String> {
     agent_key(agent_ref).map(|k| format!("{AGENT_SANDBOX_PREFIX}{k}"))
 }
 
+/// Refuse a tenant, repository or branch name that cannot safely be part of a
+/// storage key. Keys are `{tenant}\0{repo}\0{branch}\0…`, and a purge deletes
+/// the range `[…{branch}\0, …{branch}\x01)`: a name carrying a separator or any
+/// other control byte could make that range (or a prefix scan) cover another
+/// branch's keys. `kind` is only used in the message.
+pub fn validate_key_name(kind: &str, name: &str) -> raisin_error::Result<()> {
+    if name.is_empty() {
+        return Err(raisin_error::Error::Validation(format!(
+            "{kind} name must not be empty"
+        )));
+    }
+    if let Some(bad) = name.chars().find(|c| c.is_control()) {
+        return Err(raisin_error::Error::Validation(format!(
+            "{kind} name contains a control character (U+{:04X}), which is not allowed",
+            bad as u32
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +95,15 @@ mod tests {
         assert!(is_agent_sandbox(&agent_sandbox_branch("a:/x/y z").unwrap()));
         assert!(!is_agent_sandbox("main"));
         assert!(!is_agent_sandbox("agent_sandbox"));
+    }
+
+    #[test]
+    fn key_names_refuse_separators_and_control_bytes() {
+        for bad in ["a\0b", "a\x01b", "a\nb", "\0", "a\x7fb", ""] {
+            assert!(validate_key_name("branch", bad).is_err(), "{bad:?}");
+        }
+        for ok in ["main", "agent_sandbox/helper", "feature/x-1", "ünï"] {
+            assert!(validate_key_name("branch", ok).is_ok(), "{ok:?}");
+        }
     }
 }

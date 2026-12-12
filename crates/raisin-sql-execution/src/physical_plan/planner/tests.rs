@@ -927,6 +927,43 @@ fn test_count_over_node_type_in_is_not_pushed_down() {
     assert!(explain.contains("PropertyIndexScan"), "{}", explain);
 }
 
+/// `SELECT COUNT(*) FROM ws WHERE __branch = 'x'` counts branch `x`, not the
+/// default branch: the count shortcut used to ignore the scan's branch.
+#[test]
+fn count_star_counts_the_branch_the_scan_names() {
+    let count = |branch: Option<&str>| {
+        let mut scan = scan_nodes("nodes");
+        if let LogicalPlan::Scan {
+            branch_override, ..
+        } = &mut scan
+        {
+            *branch_override = branch.map(str::to_string);
+        }
+        let agg = LogicalPlan::Aggregate {
+            input: Box::new(scan),
+            group_by: vec![],
+            aggregates: vec![AggregateExpr {
+                func: AggregateFunction::Count,
+                args: vec![],
+                alias: "count_star".to_string(),
+                return_type: DataType::BigInt,
+                filter: None,
+                distinct: false,
+                order_by: vec![],
+            }],
+        };
+        PhysicalPlanner::new().plan(&agg).unwrap()
+    };
+    match count(Some("agent_sandbox/helper")) {
+        PhysicalPlan::CountScan { branch, .. } => assert_eq!(branch, "agent_sandbox/helper"),
+        other => panic!("expected CountScan, got {}", other.explain()),
+    }
+    match count(None) {
+        PhysicalPlan::CountScan { branch, .. } => assert_eq!(branch, "main"),
+        other => panic!("expected CountScan, got {}", other.explain()),
+    }
+}
+
 // ── Expression join keys ─────────────────────────────────────────────────
 
 fn json_ref(table: &str, key: &str) -> TypedExpr {

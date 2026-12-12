@@ -582,6 +582,10 @@ impl FunctionApi for RaisinFunctionApi {
         self.impl_branch_compare(branch, base_branch).await
     }
 
+    async fn branch_reset(&self, branch: &str, from_branch: &str) -> Result<Value> {
+        self.impl_branch_reset(branch, from_branch).await
+    }
+
     async fn branch_copy_nodes(
         &self,
         source_branch: &str,

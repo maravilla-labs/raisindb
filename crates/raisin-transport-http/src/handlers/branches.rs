@@ -52,6 +52,13 @@ pub struct UpdateBranchHeadRequest {
     pub revision: HLC,
 }
 
+/// Request body for resetting a branch to another branch's state
+#[derive(serde::Deserialize)]
+pub struct ResetBranchRequest {
+    /// Branch whose current data and head the branch takes
+    pub from_branch: String,
+}
+
 /// Request body for merging branches
 #[derive(serde::Deserialize)]
 pub struct MergeBranchRequest {
@@ -199,6 +206,26 @@ pub async fn update_branch_head(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reset a branch to another branch's current state (data and head together)
+///
+/// POST /api/management/repositories/{tenant_id}/{repo_id}/branches/{name}/reset
+///
+/// Unlike `PUT .../head`, which only moves the pointer, this replaces what the
+/// branch holds. A protected branch is refused.
+pub async fn reset_branch(
+    State(state): State<AppState>,
+    Path((tenant_id, repo_id, name)): Path<(String, String, String)>,
+    Json(req): Json<ResetBranchRequest>,
+) -> Result<Json<raisin_context::Branch>, ApiError> {
+    let branch = state
+        .storage()
+        .branches()
+        .reset_branch(&tenant_id, &repo_id, &name, &req.from_branch)
+        .await?;
+
+    Ok(Json(branch))
 }
 
 /// Compare two branches to calculate divergence (commits ahead/behind)

@@ -208,6 +208,29 @@ pub trait BranchRepository: Send + Sync {
         new_head: HLC,
     ) -> impl std::future::Future<Output = Result<()>> + Send;
 
+    /// Make `branch_name` an exact copy of `from_branch`'s current state: its
+    /// data and its head together, replacing everything the branch held.
+    ///
+    /// The branch record survives (protection, description and creator are
+    /// kept); a protected branch is refused. This is what discarding a
+    /// sandbox's writes or taking main's new state means: `set_head` alone
+    /// moves only the pointer, not the data. Returns the branch as it is after.
+    /// Backends without physical branch copies do not support it.
+    fn reset_branch(
+        &self,
+        tenant_id: &str,
+        repo_id: &str,
+        branch_name: &str,
+        from_branch: &str,
+    ) -> impl std::future::Future<Output = Result<Branch>> + Send {
+        async move {
+            let _ = (tenant_id, repo_id, branch_name, from_branch);
+            Err(raisin_error::Error::Validation(
+                "reset_branch is not supported by this storage backend".to_string(),
+            ))
+        }
+    }
+
     /// Set upstream branch for divergence tracking
     ///
     /// # Arguments

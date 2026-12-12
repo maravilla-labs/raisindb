@@ -43,6 +43,7 @@ pub use callbacks::{
     BranchCompareCallback,
     BranchCopyNodesCallback,
     BranchDiffCallback,
+    BranchResetCallback,
     EmitEventCallback,
     FlowRunCallback,
     FunctionCallCallback,

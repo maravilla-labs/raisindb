@@ -69,6 +69,32 @@ pub fn methods() -> Vec<ApiMethodDescriptor> {
                 })
             },
         },
+        // branches.reset(branch, fromBranch) - an agent sandbox takes
+        // `fromBranch`'s data and head together (system callers only).
+        // Returns the branch record.
+        ApiMethodDescriptor {
+            internal_name: "branches_reset",
+            js_name: "reset",
+            py_name: "reset",
+            category: "branches",
+            args: vec![
+                ArgSpec::new("branch", ArgType::String),
+                ArgSpec::new("fromBranch", ArgType::String),
+            ],
+            return_type: ReturnType::Json,
+            invoker: |api: Arc<dyn FunctionApi>,
+                      args: Vec<Value>|
+             -> BoxFuture<'static, Result<InvokeResult>> {
+                Box::pin(async move {
+                    let mut parser = ArgParser::new(&args);
+                    let branch = parser.string()?;
+                    let from_branch = parser.string()?;
+
+                    let result = api.branch_reset(&branch, &from_branch).await?;
+                    Ok(InvokeResult::Json(result))
+                })
+            },
+        },
         // branches.copyNodes(sourceBranch, targetBranch, opts) - copy a node
         // set across branches (ids preserved, one atomic commit on the
         // target). opts: { workspace, roots, recursive?, deleteMissing? }.

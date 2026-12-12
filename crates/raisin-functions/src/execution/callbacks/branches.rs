@@ -21,7 +21,9 @@ use std::sync::Arc;
 use raisin_error::Error;
 use raisin_storage::{BranchRepository, NodeRepository, Storage};
 
-use crate::api::{BranchCompareCallback, BranchCopyNodesCallback, BranchDiffCallback};
+use crate::api::{
+    BranchCompareCallback, BranchCopyNodesCallback, BranchDiffCallback, BranchResetCallback,
+};
 
 /// Create the branch_diff callback: `raisin.branches.diff(branch, baseBranch)`.
 ///
@@ -80,6 +82,37 @@ where
             serde_json::to_value(&divergence).map_err(|e| {
                 Error::Internal(format!("Failed to serialize branch divergence: {}", e))
             })
+        })
+    })
+}
+
+/// Create the branch_reset callback: `raisin.branches.reset(branch, fromBranch)`.
+///
+/// Replaces the branch's data and head with `fromBranch`'s via
+/// `BranchRepository::reset_branch`, scoped to the executing tenant + repo.
+/// Who may call it and which branches it may name is decided by the host API
+/// before this runs.
+pub fn create_branch_reset<S>(
+    storage: Arc<S>,
+    tenant_id: String,
+    repo_id: String,
+) -> BranchResetCallback
+where
+    S: Storage + 'static,
+{
+    Arc::new(move |branch: String, from_branch: String| {
+        let storage = storage.clone();
+        let tenant_id = tenant_id.clone();
+        let repo_id = repo_id.clone();
+
+        Box::pin(async move {
+            let reset = storage
+                .branches()
+                .reset_branch(&tenant_id, &repo_id, &branch, &from_branch)
+                .await?;
+
+            serde_json::to_value(&reset)
+                .map_err(|e| Error::Internal(format!("Failed to serialize branch: {}", e)))
         })
     })
 }

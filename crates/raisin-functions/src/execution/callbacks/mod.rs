@@ -235,6 +235,11 @@ where
             tenant_id.clone(),
             repo_id.clone(),
         )),
+        branch_reset: Some(branches::create_branch_reset(
+            deps.storage.clone(),
+            tenant_id.clone(),
+            repo_id.clone(),
+        )),
         branch_copy_nodes: Some(branches::create_branch_copy_nodes(
             deps.storage.clone(),
             tenant_id.clone(),
