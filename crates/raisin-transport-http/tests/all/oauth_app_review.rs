@@ -479,3 +479,27 @@ async fn a_wrong_verifier_does_not_burn_the_code() {
     let (s, _) = token(&env, &code, Some(&verifier), REDIRECT).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn an_unreadable_config_does_not_end_app_sessions() {
+    let env = env("app-config-unreadable", delegated()).await;
+    let page = browser_token(&env, REPO).await;
+    let app = app_session_via_page(&env, &page).await;
+    let uri = format!("/auth/{REPO}/refresh");
+    let refresh = app["refresh_token"].as_str().unwrap().to_string();
+
+    let node = remove_config(&env).await;
+    let (s, out) = post_json(&env, &uri, None, json!({ "refresh_token": refresh })).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{out}");
+
+    // The session was not revoked: once the config reads again it refreshes.
+    restore_config(&env, node).await;
+    let (s, out) = post_json(&env, &uri, None, json!({ "refresh_token": refresh })).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let rotated = out["refresh_token"].as_str().unwrap().to_string();
+
+    // A successful read that lacks the client does revoke.
+    set_app_clients(&env, false).await;
+    let (s, _) = post_json(&env, &uri, None, json!({ "refresh_token": rotated })).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}

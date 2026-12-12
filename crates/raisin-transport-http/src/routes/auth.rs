@@ -132,7 +132,8 @@ pub(crate) fn auth_routes(state: &AppState) -> Router<AppState> {
         // App sign-in through the OAuth authorization server, delegated to the
         // repo's own sign-in page (`login_url`): inspect, then decide with the
         // person's own identity token. Under /auth/{repo}/ so the repo's
-        // cors_allowed_origins governs which page may call them.
+        // cors_allowed_origins lets the sign-in page read the answers; access
+        // is decided by the bearer token, never by CORS.
         .route(
             "/auth/{repo}/oauth/request",
             get(crate::handlers::oauth_as::app_decision::request_info),

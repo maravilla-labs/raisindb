@@ -52,6 +52,8 @@ host, path and query must still match exactly, and the code is redeemed only wit
 (port included) that started the sign-in. `localhost` is a name, not a loopback literal, so
 `http://localhost/cb` stays an exact match, as does a registered URI that names a port, a custom
 scheme and any non-loopback `http` URI.
+`http://127.0.0.1:80/cb` is `http://127.0.0.1/cb` (80 is the default port for `http`), so it is
+port-agnostic too; to pin a port, register a non-default one.
 
 ## The flow
 
@@ -93,6 +95,9 @@ request is refused. The URL must be `https`; plain `http` is accepted only for `
 `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
 `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, so a consent cannot be framed and the
 handle in the URL is not cached or sent onward.
+The engine sets these on its own responses only. The `login_url` page you host must itself send
+`Referrer-Policy: no-referrer` (or scrub `?request=` from the URL on load), or the handle can leak
+in the `Referer` of anything the page links to or loads.
 
 The page then calls two endpoints on the engine, from the browser:
 

@@ -64,14 +64,6 @@ pub fn app_resource_url(issuer: &str, repo: &str) -> String {
     format!("{}/auth/{repo}", issuer.trim_end_matches('/'))
 }
 
-/// An operator-configured app client as a public [`OAuthClient`].
-///
-/// App clients are never stored: they are rebuilt from the repo's auth config
-/// on every request, so removing one from the config revokes the ability to
-/// sign in at the next request. They are public (PKCE is the only credential),
-/// may use only the authorization-code grant, and get no refresh grant from
-/// this server: the session they receive refreshes through the identity
-/// refresh endpoint.
 /// Does the registered redirect URI `registered` allow `requested`
 /// (RFC 8252 section 7.3)?
 ///
@@ -117,6 +109,14 @@ pub fn app_redirect_uris(registered: &[String], requested: Option<&str>) -> Vec<
     out
 }
 
+/// An operator-configured app client as a public [`OAuthClient`].
+///
+/// App clients are never stored: they are rebuilt from the repo's auth config
+/// on every request, so removing one from the config revokes the ability to
+/// sign in at the next request. They are public (PKCE is the only credential),
+/// may use only the authorization-code grant, and get no refresh grant from
+/// this server: the session they receive refreshes through the identity
+/// refresh endpoint.
 pub fn app_client(
     tenant_id: &str,
     client_id: &str,

@@ -216,7 +216,10 @@ pub async fn decide(
     }
     let settings = resolve_app_oauth(&state, &tenant_id, &repo).await;
     let age = chrono::Utc::now().timestamp() - session.created_at.as_datetime().timestamp();
-    if age > settings.approval_max_auth_age {
+    // A session "from the future" (clock skew between nodes) counts as brand
+    // new only within a small allowance; further out it is not trusted.
+    const CLOCK_SKEW_SECONDS: i64 = 60;
+    if age > settings.approval_max_auth_age || age < -CLOCK_SKEW_SECONDS {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::CACHE_CONTROL, "no-store")],

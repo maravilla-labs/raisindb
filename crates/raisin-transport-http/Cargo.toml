@@ -89,10 +89,13 @@ rocksdb = "0.24.0"
 # crate, so this is not a cycle.
 raisin-transport-ws = { path = "../raisin-transport-ws" }
 parking_lot = "0.12"
+raisin-transport-http = { path = ".", features = ["test-support"] }
 jsonwebtoken = "9.3"
 
 [features]
 default = ["fs", "storage-rocksdb"]
+# Hooks for integration tests only; never enabled in a production build.
+test-support = []
 fs = []
 s3 = ["raisin-binary/s3"]
 store-memory = ["dep:raisin-storage-memory"]

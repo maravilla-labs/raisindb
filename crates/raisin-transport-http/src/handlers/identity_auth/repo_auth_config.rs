@@ -244,11 +244,22 @@ impl Default for AppOAuthSettings {
     }
 }
 
-/// The app-client settings of `repo`. Empty (no app may sign in) when the repo
-/// has no config node, the node is of another type or the read fails: an
-/// unreadable config must not open the door.
+/// The config could not be read (a failed read, or the node is not there).
+/// Distinct from "read fine, app not listed": only the latter may end a session.
 #[cfg(feature = "storage-rocksdb")]
-pub async fn resolve_app_oauth(state: &AppState, tenant_id: &str, repo: &str) -> AppOAuthSettings {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppConfigUnavailable;
+
+/// The app-client settings of `repo`, or [`AppConfigUnavailable`] when the
+/// repo's config node cannot be read right now (read error, node missing or of
+/// another type). Callers that END something because an app is not listed must
+/// use this, never a default.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn try_resolve_app_oauth(
+    state: &AppState,
+    tenant_id: &str,
+    repo: &str,
+) -> Result<AppOAuthSettings, AppConfigUnavailable> {
     let service = state.node_service_for_context(
         tenant_id,
         repo,
@@ -258,10 +269,20 @@ pub async fn resolve_app_oauth(state: &AppState, tenant_id: &str, repo: &str) ->
     );
     match service.get_by_path(&format!("/config/repos/{repo}")).await {
         Ok(Some(node)) if node.node_type == "raisin:RepoAuthConfig" => {
-            app_oauth_from_properties(&node.properties)
+            Ok(app_oauth_from_properties(&node.properties))
         }
-        _ => AppOAuthSettings::default(),
+        _ => Err(AppConfigUnavailable),
     }
+}
+
+/// The app-client settings of `repo`. Empty (no app may sign in) when the repo
+/// has no config node, the node is of another type or the read fails: an
+/// unreadable config must not open the door.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn resolve_app_oauth(state: &AppState, tenant_id: &str, repo: &str) -> AppOAuthSettings {
+    try_resolve_app_oauth(state, tenant_id, repo)
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

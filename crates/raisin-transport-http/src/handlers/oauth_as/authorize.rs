@@ -299,14 +299,7 @@ pub(super) async fn verify_owner_credentials(
     // Look up the identity and verify the password (same checks as login).
     let policy = crate::handlers::identity_auth::policy::load_auth_policy(state, tenant_id).await;
     let identity = match repos.identity.find_by_email(tenant_id, email).await {
-        Ok(Some(identity)) => identity,
-        Ok(None) => {
-            // Cost the same as a wrong password, so response time does not
-            // tell which emails have an account.
-            let _ =
-                raisin_auth::password::verify_password(password, dummy_bcrypt_hash().await).await;
-            return Err(access_denied());
-        }
+        Ok(found) => found,
         Err(e) => {
             return Err(server_error_response(&format!(
                 "failed to query identity: {e}"
@@ -314,15 +307,26 @@ pub(super) async fn verify_owner_credentials(
         }
     };
 
-    if !identity.is_active {
-        return Err(access_denied());
-    }
-    let credentials = match identity.local_credentials.as_ref() {
-        Some(c) if !c.is_locked() => c,
-        _ => return Err(access_denied()),
+    // Every path spends one bcrypt verify, so the answer's timing does not say
+    // whether an email has an account, is active, is locked or has a password.
+    // Only an active, unlocked identity with a password is verified for real.
+    let usable = identity.as_ref().and_then(|i| {
+        let c = i.local_credentials.as_ref()?;
+        (i.is_active && !c.is_locked()).then_some(c.password_hash.as_str())
+    });
+    let matched = match usable {
+        Some(hash) => raisin_auth::password::verify_password(password, hash).await,
+        None => {
+            let _ =
+                raisin_auth::password::verify_password(password, dummy_bcrypt_hash().await).await;
+            false
+        }
     };
-    // bcrypt on the blocking pool: inline, each sign-in froze every request of the server for ~190 ms.
-    if !raisin_auth::password::verify_password(password, &credentials.password_hash).await {
+    let usable = usable.is_some();
+    let Some(identity) = identity.filter(|_| usable) else {
+        return Err(access_denied());
+    };
+    if !matched {
         let _ = repos
             .identity
             .record_failed_login(

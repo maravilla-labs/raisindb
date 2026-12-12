@@ -455,3 +455,38 @@ pub(crate) async fn set_app_redirects(env: &Env, uris: &[&str]) {
     .await
     .expect("rewrite redirects");
 }
+
+/// Take the repo's auth config node away (what a failed or lagging read looks
+/// like to the engine) and return it so it can be put back.
+pub(crate) async fn remove_config(env: &Env) -> raisin_models::nodes::Node {
+    let svc = raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(AuthContext::system().as_operator());
+    let node = svc
+        .get_by_path(&format!("/config/repos/{REPO}"))
+        .await
+        .unwrap()
+        .expect("the config node");
+    assert!(svc.delete(&node.id).await.unwrap());
+    node
+}
+
+pub(crate) async fn restore_config(env: &Env, mut node: raisin_models::nodes::Node) {
+    node.id = String::new();
+    raisin_core::services::node_service::NodeService::new_with_context(
+        env.storage.clone(),
+        TENANT.to_string(),
+        REPO.to_string(),
+        "main".to_string(),
+        "raisin:system".to_string(),
+    )
+    .with_auth(AuthContext::system().as_operator())
+    .add_deep_node("/config/repos", node)
+    .await
+    .expect("restore the config");
+}

@@ -237,7 +237,7 @@ impl AppState {
     /// ago, for the HTTP-layer test that an expired handle is refused. Real
     /// handles are only ever made by `/authorize`.
     #[doc(hidden)]
-    #[cfg(feature = "storage-rocksdb")]
+    #[cfg(all(feature = "storage-rocksdb", feature = "test-support"))]
     pub fn seal_expired_app_request_for_tests(
         &self,
         tenant_id: &str,
