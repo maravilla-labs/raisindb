@@ -272,6 +272,18 @@ pub async fn authorize_post(
 /// failed attempts counted), answering one `access_denied` page for every
 /// refusal so the form cannot be used to probe which part was wrong.
 #[cfg(feature = "storage-rocksdb")]
+/// A real bcrypt hash (default cost, like real ones) of a throwaway password,
+/// built once, verified against when the email has no account.
+async fn dummy_bcrypt_hash() -> &'static str {
+    static HASH: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    HASH.get_or_init(|| async {
+        raisin_auth::password::hash_password(&uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap_or_default()
+    })
+    .await
+}
+
 pub(super) async fn verify_owner_credentials(
     state: &AppState,
     tenant_id: &str,
@@ -285,9 +297,16 @@ pub(super) async fn verify_owner_credentials(
         || access_denied_response("Invalid email or password, or insufficient consent");
 
     // Look up the identity and verify the password (same checks as login).
+    let policy = crate::handlers::identity_auth::policy::load_auth_policy(state, tenant_id).await;
     let identity = match repos.identity.find_by_email(tenant_id, email).await {
         Ok(Some(identity)) => identity,
-        Ok(None) => return Err(access_denied()),
+        Ok(None) => {
+            // Cost the same as a wrong password, so response time does not
+            // tell which emails have an account.
+            let _ =
+                raisin_auth::password::verify_password(password, dummy_bcrypt_hash().await).await;
+            return Err(access_denied());
+        }
         Err(e) => {
             return Err(server_error_response(&format!(
                 "failed to query identity: {e}"
@@ -306,7 +325,12 @@ pub(super) async fn verify_owner_credentials(
     if !raisin_auth::password::verify_password(password, &credentials.password_hash).await {
         let _ = repos
             .identity
-            .record_failed_login(tenant_id, &identity.identity_id, 5, 15)
+            .record_failed_login(
+                tenant_id,
+                &identity.identity_id,
+                policy.lockout_threshold,
+                policy.lockout_duration_minutes,
+            )
             .await;
         return Err(access_denied());
     }

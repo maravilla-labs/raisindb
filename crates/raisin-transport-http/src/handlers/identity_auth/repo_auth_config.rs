@@ -172,7 +172,7 @@ pub async fn resolve_trusted_issuers(
 
 /// What a repo allows for app sign-ins through the OAuth authorization server.
 #[cfg(feature = "storage-rocksdb")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppOAuthSettings {
     /// Apps that may obtain a full identity session.
     pub clients: Vec<AppOAuthClient>,
@@ -180,7 +180,12 @@ pub struct AppOAuthSettings {
     pub login_url: Option<String>,
     /// The repo's `cors_allowed_origins`: `login_url` must be on one.
     pub allowed_origins: Vec<String>,
+    /// How recent the approver's sign-in must be, in seconds.
+    pub approval_max_auth_age: i64,
 }
+
+/// Default for [`AppOAuthSettings::approval_max_auth_age`].
+pub const DEFAULT_APP_APPROVAL_MAX_AUTH_AGE_SECONDS: i64 = 600;
 
 /// The app-client settings of a `raisin:RepoAuthConfig` node's properties.
 ///
@@ -214,10 +219,28 @@ pub fn app_oauth_from_properties(
             .collect(),
         _ => Vec::new(),
     };
+    let approval_max_auth_age = match properties.get("app_approval_max_auth_age_seconds") {
+        Some(PropertyValue::Integer(n)) if *n > 0 => *n,
+        Some(PropertyValue::Float(f)) if *f >= 1.0 => *f as i64,
+        _ => DEFAULT_APP_APPROVAL_MAX_AUTH_AGE_SECONDS,
+    };
     AppOAuthSettings {
         clients,
         login_url,
         allowed_origins,
+        approval_max_auth_age,
+    }
+}
+
+#[cfg(feature = "storage-rocksdb")]
+impl Default for AppOAuthSettings {
+    fn default() -> Self {
+        Self {
+            clients: Vec::new(),
+            login_url: None,
+            allowed_origins: Vec::new(),
+            approval_max_auth_age: DEFAULT_APP_APPROVAL_MAX_AUTH_AGE_SECONDS,
+        }
     }
 }
 
@@ -269,6 +292,13 @@ mod tests {
             Some("https://studio.example.test/oauth/consent")
         );
         assert_eq!(got.allowed_origins, vec!["https://studio.example.test"]);
+        assert_eq!(got.approval_max_auth_age, 600);
+        let props: std::collections::HashMap<String, PropertyValue> =
+            serde_json::from_value(serde_json::json!({
+                "app_approval_max_auth_age_seconds": 90
+            }))
+            .unwrap();
+        assert_eq!(app_oauth_from_properties(&props).approval_max_auth_age, 90);
         assert_eq!(
             app_oauth_from_properties(&Default::default()),
             AppOAuthSettings::default()

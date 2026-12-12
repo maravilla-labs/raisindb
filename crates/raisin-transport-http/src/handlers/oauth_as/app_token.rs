@@ -99,6 +99,8 @@ pub(super) async fn redeem(
     let policy = load_auth_policy(state, tenant_id).await;
     let client_info = ClientInfo {
         device_name,
+        client_id: Some(client.client_id.clone()),
+        app_repository: Some(repo.to_string()),
         ..Default::default()
     };
     // A long-lived session: an app is signed in until the person ends it.

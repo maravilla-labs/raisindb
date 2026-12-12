@@ -142,6 +142,15 @@ pub(crate) fn auth_routes(state: &AppState) -> Router<AppState> {
             post(crate::handlers::oauth_as::app_decision::decide),
         )
         .route(
+            "/auth/{repo}/oauth/clients/{client_id}/revoke-sessions",
+            post(crate::handlers::oauth_as::app_admin::revoke_client_sessions).layer(
+                from_fn_with_state(
+                    state.clone(),
+                    crate::middleware::require_admin_auth_middleware,
+                ),
+            ),
+        )
+        .route(
             "/auth/{repo}/refresh",
             post(crate::handlers::identity_auth::refresh_token),
         )

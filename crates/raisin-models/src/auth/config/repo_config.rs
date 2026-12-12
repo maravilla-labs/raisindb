@@ -141,6 +141,13 @@ pub struct RepoAuthConfig {
     /// `POST /auth/{repo}/oauth/decision`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_url: Option<String>,
+
+    /// How recently the approving person's session must have been created for
+    /// `POST /auth/{repo}/oauth/decision` to accept it (seconds, default 600).
+    /// An older session answers `reauth_required` and the page sends the person
+    /// through a normal sign-in first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_approval_max_auth_age_seconds: Option<u64>,
 }
 
 impl Default for RepoAuthConfig {
@@ -157,6 +164,7 @@ impl Default for RepoAuthConfig {
             trusted_token_issuers: Vec::new(),
             app_clients: Vec::new(),
             login_url: None,
+            app_approval_max_auth_age_seconds: None,
         }
     }
 }

@@ -92,16 +92,53 @@ pub fn app_client(
     }
 }
 
-/// Trim a client-supplied device label, drop control characters and clamp it
-/// to [`MAX_DEVICE_NAME_CHARS`]. `None` when nothing printable remains.
+/// Longest accepted device label in bytes (the character cap alone would let
+/// four-byte characters quadruple it).
+pub const MAX_DEVICE_NAME_BYTES: usize = 160;
+
+/// Characters that do not belong in a one-line label a person reads: controls,
+/// line and paragraph separators, and Unicode format characters (category Cf:
+/// bidi overrides and isolates, zero-width spaces and joiners, the BOM, tag
+/// characters), which can reorder or hide the text around them.
+fn is_unsafe_label_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Trim a client-supplied device label, drop control and format characters,
+/// and clamp it to [`MAX_DEVICE_NAME_CHARS`] characters and
+/// [`MAX_DEVICE_NAME_BYTES`] bytes. `None` when nothing printable remains.
 pub fn clean_device_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_DEVICE_NAME_CHARS)
-        .collect();
-    let cleaned = cleaned.trim().to_string();
-    (!cleaned.is_empty()).then_some(cleaned)
+    let mut out = String::new();
+    for c in raw.chars().filter(|c| !is_unsafe_label_char(*c)) {
+        if out.chars().count() >= MAX_DEVICE_NAME_CHARS
+            || out.len() + c.len_utf8() > MAX_DEVICE_NAME_BYTES
+        {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim().to_string();
+    (!out.is_empty()).then_some(out)
 }
 
 /// A validated app authorization request that is waiting for a person to
@@ -198,6 +235,19 @@ mod tests {
             clean_device_name(&"x".repeat(500)).unwrap().chars().count(),
             80
         );
+    }
+
+    #[test]
+    fn device_names_lose_format_characters_and_are_byte_capped() {
+        // Bidi override, zero-width space, BOM, tag character, line separator.
+        let raw = "Ada\u{202E}'s\u{200B} Mac\u{FEFF}\u{E0041}\u{2028}";
+        assert_eq!(clean_device_name(raw), Some("Ada's Mac".into()));
+        assert_eq!(clean_device_name("\u{200B}\u{202E}"), None);
+        // 80 four-byte characters would be 320 bytes: the byte cap wins.
+        let wide = "\u{1F600}".repeat(80);
+        let got = clean_device_name(&wide).unwrap();
+        assert!(got.len() <= MAX_DEVICE_NAME_BYTES, "{}", got.len());
+        assert_eq!(got.chars().count(), 40);
     }
 
     #[test]

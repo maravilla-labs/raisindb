@@ -151,13 +151,44 @@ pub(super) async fn authorize_get(
         return delegate(&state, &tenant_id, &repo, &prepared, &login_url);
     }
 
-    Html(render_app_consent_form(
-        &prepared.validated,
-        &repo,
-        &prepared.client.client_name,
-        prepared.device_name.as_deref(),
-    ))
-    .into_response()
+    with_page_headers(
+        Html(render_app_consent_form(
+            &prepared.validated,
+            &repo,
+            &prepared.client.client_name,
+            prepared.device_name.as_deref(),
+        ))
+        .into_response(),
+    )
+}
+
+/// Headers for every page that carries a sign-in decision or a request handle:
+/// not framable (clickjacking a consent), not cached, and no Referer (the
+/// handle in the URL must not leak onward).
+fn with_page_headers(mut resp: Response) -> Response {
+    use axum::http::{header, HeaderValue};
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
+}
+
+/// Plain http is acceptable for the sign-in page only on this machine.
+fn is_loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 /// Seal the request into a handle and send the browser to the repo's page.
@@ -185,8 +216,18 @@ fn delegate(
         .allowed_origins
         .iter()
         .any(|o| origin_of(o).as_deref() == Some(page_origin.as_str()));
-    if !trusted || !matches!(target.scheme(), "https" | "http") {
+    if !trusted {
         return misconfigured("login_url origin is not in cors_allowed_origins");
+    }
+    // The handle travels in this URL and the page holds a bearer token: https,
+    // or http only for a page on this machine.
+    let scheme_ok = match target.scheme() {
+        "https" => true,
+        "http" => is_loopback_host(&target),
+        _ => false,
+    };
+    if !scheme_ok {
+        return misconfigured("login_url must be https (http only on loopback)");
     }
 
     let now = chrono::Utc::now().timestamp();
@@ -210,7 +251,7 @@ fn delegate(
         Err(err) => return oauth_error_response(&err),
     };
     target.query_pairs_mut().append_pair("request", &handle);
-    Redirect::to(target.as_str()).into_response()
+    with_page_headers(Redirect::to(target.as_str()).into_response())
 }
 
 /// `POST /authorize` for an app resource: the built-in password form.

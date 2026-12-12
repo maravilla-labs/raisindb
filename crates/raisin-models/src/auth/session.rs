@@ -160,6 +160,16 @@ pub struct ClientInfo {
     /// app sign-ins (OAuth app clients); absent for browser logins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+
+    /// The OAuth app client this session was issued to (app sign-ins only).
+    /// Lets a refresh check the app is still listed, and an operator revoke
+    /// every session of one app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+
+    /// The repository an app session was issued for (with `client_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_repository: Option<String>,
 }
 
 /// One-time token for various purposes (magic links, password reset, etc.)

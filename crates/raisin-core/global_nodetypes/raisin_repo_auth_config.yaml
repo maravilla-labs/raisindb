@@ -96,4 +96,13 @@ properties:
       instead of its built-in password form. Its origin must be listed in
       cors_allowed_origins. The page approves with the person's own identity
       token at POST /auth/{repo}/oauth/decision.
+
+  - name: app_approval_max_auth_age_seconds
+    type: Number
+    required: false
+    title: App Approval Max Session Age
+    description: >-
+      How recently (seconds, default 600) the approving person's session must
+      have been created for POST /auth/{repo}/oauth/decision to accept it.
+      An older session answers reauth_required.
 allowed_children: []

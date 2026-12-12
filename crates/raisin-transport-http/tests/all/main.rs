@@ -48,5 +48,8 @@ mod http_snapshot_branches;
 mod http_token_exchange;
 mod mcp_oauth_flow;
 mod oauth_app_clients;
+mod oauth_app_refusals;
+mod oauth_app_review;
+mod oauth_app_support;
 mod support;
 mod translation_commands_parity;

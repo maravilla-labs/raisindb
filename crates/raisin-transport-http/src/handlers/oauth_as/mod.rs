@@ -27,6 +27,7 @@
 //! into the build.
 
 mod app;
+pub mod app_admin;
 pub mod app_decision;
 mod app_token;
 pub mod authorize;

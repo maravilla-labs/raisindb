@@ -35,6 +35,7 @@ app_clients:
       - mstudio://oauth/callback
       - http://127.0.0.1:53682/callback
 login_url: https://studio.example.com/oauth/consent   # optional, see below
+app_approval_max_auth_age_seconds: 600                 # optional, see below
 cors_allowed_origins:
   - https://studio.example.com
 ```
@@ -82,7 +83,11 @@ already signed in by any method (password, single sign-on, magic link). `/author
 browser to `login_url?request=<handle>`. The handle is sealed and expires in ten minutes. It carries
 the client, redirect URI, PKCE challenge and device label, none of which the page can read or change.
 The origin of `login_url` must be one of the repository's `cors_allowed_origins`; otherwise the
-request is refused.
+request is refused. The URL must be `https`; plain `http` is accepted only for `localhost`,
+`127.0.0.1` and `[::1]`. The redirect, the consent page and the form carry
+`Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`, so a consent cannot be framed and the
+handle in the URL is not cached or sent onward.
 
 The page then calls two endpoints on the engine, from the browser:
 
@@ -93,9 +98,18 @@ The page then calls two endpoints on the engine, from the browser:
   returns `{ "redirect_to": "<redirect_uri>?code=...&state=..." }` (or
   `?error=access_denied&state=...`). The page sends the browser there.
 
-The decision is refused (`401`) without an identity token, with an API-key or MCP token, or when the
-session behind the token has been ended; refused (`403`) for a token issued for another repository;
-and refused (`400`) for a tampered, expired or already decided handle. The code is bound to the
+Approving mints a persistent session, so the approver must have **signed in recently**. The session
+behind the token must have been created within `app_approval_max_auth_age_seconds` (default 600).
+Refreshing a token renews the token, never the session, so a stolen or long-lived access token is not
+enough. An older session is answered `401` with error `reauth_required` (and
+`max_auth_age_seconds`): the page sends the person through a normal sign-in and calls again, the
+handle is not used up. An app session (`auth_strategy: oauth_app`) or an impersonation token cannot
+approve at all: `403` with `approver_not_allowed`.
+
+The decision is also refused (`401`) without an identity token, with an API-key or MCP token, or when
+the session behind the token has been ended; refused (`403`) for a token that names no repository or
+another one, and for a client that is no longer listed; and refused (`400`) for a tampered, expired
+or already decided handle. The code is bound to the
 identity that approved, so the app receives the session of whoever approved on that page.
 
 ## Operating it
@@ -103,6 +117,19 @@ identity that approved, so the app receives the session of whoever approved on t
 - `GET /auth/sessions` lists app sessions with `auth_strategy: oauth_app` and their `device_name`;
   `DELETE /auth/sessions/{id}` revokes one. An access token already issued stays valid until it
   expires (one hour by default), the same as any session; the next refresh fails.
+- Each app session records the `client_id` and repository it was issued for. Delisting an app
+  (removing it from `app_clients`) ends its sessions at their next `POST /auth/{repo}/refresh`
+  (`401`, `APP_CLIENT_NOT_ALLOWED`, the session is revoked and stays revoked if the app is listed
+  again). To end them now, an operator calls
+  `POST /auth/{repo}/oauth/clients/{client_id}/revoke-sessions` (operator or superadmin token only;
+  an identity user gets `403`), which answers `{ "revoked": <n> }`. Access tokens already issued live
+  until they expire.
+- The built-in form locks an account by the tenant's auth policy (threshold and duration), like the
+  normal sign-in, and an unknown email costs the same time as a wrong password.
+- A wrong PKCE verifier or redirect URI at `/token` is refused before the code is claimed, so someone
+  who intercepted a code cannot burn it for the app. A correct redemption still uses it up once.
+- The device label is trimmed, stripped of control and Unicode format characters (bidi overrides,
+  zero-width characters) and capped at 80 characters and 160 bytes.
 - The session lifetime is the tenant's "remember me" lifetime, and extends on use.
 - The consent text and the session label are the only places an app's name appears, and both come
   from the repository's configuration, never from the request.

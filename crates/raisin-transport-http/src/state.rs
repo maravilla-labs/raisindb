@@ -233,6 +233,39 @@ pub fn shutdown_or_never(
 pub(crate) type OAuthStore = raisin_rocksdb::RocksDbOAuthStore;
 
 impl AppState {
+    /// Test hook: a sealed app-sign-in request handle that expired a minute
+    /// ago, for the HTTP-layer test that an expired handle is refused. Real
+    /// handles are only ever made by `/authorize`.
+    #[doc(hidden)]
+    #[cfg(feature = "storage-rocksdb")]
+    pub fn seal_expired_app_request_for_tests(
+        &self,
+        tenant_id: &str,
+        repository: &str,
+        client_id: &str,
+        redirect_uri: &str,
+    ) -> String {
+        use raisin_auth::authserver::{CodeChallengeMethod, PendingAuthorization, PENDING_KIND};
+        let pending = PendingAuthorization {
+            kind: PENDING_KIND.to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
+            tenant_id: tenant_id.to_string(),
+            repository: repository.to_string(),
+            client_id: client_id.to_string(),
+            redirect_uri: redirect_uri.to_string(),
+            state: None,
+            code_challenge: "x".repeat(43),
+            code_challenge_method: CodeChallengeMethod::S256,
+            resource: format!("https://db.example.com/auth/{repository}"),
+            client_name: "Studio".to_string(),
+            device_name: None,
+            expires_at: chrono::Utc::now().timestamp() - 60,
+        };
+        self.oauth_server
+            .seal_pending(&pending)
+            .expect("seal the handle")
+    }
+
     /// Get access to the RaisinConnection for transaction API
     pub(crate) fn connection(&self) -> &Arc<RaisinConnection<Store>> {
         &self.connection

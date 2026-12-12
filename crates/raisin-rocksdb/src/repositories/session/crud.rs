@@ -218,6 +218,45 @@ impl SessionRepository {
         Ok(count)
     }
 
+    /// Revoke every live session issued to the OAuth app client `client_id`
+    /// in `repository` (the sessions carry both). Returns how many ended.
+    ///
+    /// Scans the tenant's sessions: an operator action ("this app is delisted"),
+    /// not a hot path.
+    pub async fn revoke_all_for_client(
+        &self,
+        tenant_id: &str,
+        repository: &str,
+        client_id: &str,
+        reason: &str,
+        actor: &str,
+    ) -> Result<u32> {
+        let cf = self.cf_sessions()?;
+        let prefix = keys::session_prefix(tenant_id);
+        let mut matching = Vec::new();
+        for item in crate::prefix_scan(&self.db, cf, &prefix) {
+            let (key, bytes) = item.map_err(|e| {
+                raisin_error::Error::storage(format!("Failed to iterate sessions: {}", e))
+            })?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            if let Ok(session) = rmp_serde::from_slice::<Session>(&bytes) {
+                if !session.revoked
+                    && session.client_info.client_id.as_deref() == Some(client_id)
+                    && session.client_info.app_repository.as_deref() == Some(repository)
+                {
+                    matching.push(session.session_id);
+                }
+            }
+        }
+        let count = matching.len() as u32;
+        for session_id in matching {
+            self.revoke(tenant_id, &session_id, reason, actor).await?;
+        }
+        Ok(count)
+    }
+
     /// List all sessions for an identity.
     pub async fn list_for_identity(
         &self,

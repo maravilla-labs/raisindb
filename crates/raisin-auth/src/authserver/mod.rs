@@ -77,7 +77,7 @@ use raisin_locks::LockManagerHandle;
 
 pub use app::{
     app_client, app_resource_url, clean_device_name, parse_app_resource, PendingAuthorization,
-    MAX_DEVICE_NAME_CHARS, PENDING_AUTHORIZATION_TTL_SECONDS, PENDING_KIND,
+    MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_CHARS, PENDING_AUTHORIZATION_TTL_SECONDS, PENDING_KIND,
 };
 pub use authorize::{
     issue_authorization_code, validate_authorization_request, AuthorizationRequest, ResourceOwner,
@@ -365,7 +365,14 @@ where
             ));
         }
 
-        // Claim it before doing anything else with it, so a concurrent replay
+        // Everything that depends only on the request is checked BEFORE the
+        // code is claimed: client, redirect URI, expiry and the PKCE verifier.
+        // A wrong verifier from someone who intercepted the code must not burn
+        // it for the legitimate app. The claim below still makes redemption
+        // single use.
+        let grant = exchange_authorization_code(req, &code, now)?;
+
+        // Claim it before issuing anything, so a concurrent replay
         // loses the race rather than being served in parallel. The lease lives
         // as long as the code could have, so it retires itself.
         let ttl = (code.expires_at - now).max(1);
@@ -381,7 +388,6 @@ where
             ));
         }
 
-        let grant = exchange_authorization_code(req, &code, now)?;
         let refresh_token = if issue_refresh {
             self.mint_refresh_token(client, &grant, refresh::new_family_id(), now)
                 .await?

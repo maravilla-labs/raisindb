@@ -15,8 +15,10 @@
 //!   bearer token**: approve or deny. The answer carries the URL to send the
 //!   browser to, with the code (or `access_denied`) and the client's `state`.
 //!
-//! Both live under `/auth/{repo}/`, so the repo's `cors_allowed_origins` governs
-//! which page may call them. The page supplies only the handle and the decision;
+//! Both live under `/auth/{repo}/`. A browser page on another origin can only
+//! read the answers when the repo's `cors_allowed_origins` lists it; that is a
+//! browser rule, not an access check, so the decision also demands a bearer
+//! token of its own (below). The page supplies only the handle and the decision;
 //! the client, redirect URI and PKCE challenge come out of the sealed handle, so
 //! a page (or a script injected into it) cannot redirect a code elsewhere.
 
@@ -135,6 +137,18 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
+fn approver_not_allowed(why: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "error": "approver_not_allowed",
+            "error_description": why,
+        })),
+    )
+        .into_response()
+}
+
 /// `POST /auth/{repo}/oauth/decision`
 pub async fn decide(
     State(state): State<AppState>,
@@ -186,17 +200,38 @@ pub async fn decide(
     let Ok(repos) = extract_repos(&state) else {
         return unauthorized();
     };
-    let session_live = matches!(
-        repos.session.get(&tenant_id, &claims.sid).await,
-        Ok(Some(s)) if s.is_valid() && s.identity_id == claims.sub
-    );
+    // Approving mints a persistent session, so the approver must have SIGNED IN
+    // recently: a stolen access token (or one kept alive by refreshing) must
+    // not be enough. The session's creation is the sign-in; a refresh renews
+    // the token, never the session.
+    if claims.token_type.is_impersonation() {
+        return approver_not_allowed("an impersonation token cannot approve an app sign-in");
+    }
+    let session = match repos.session.get(&tenant_id, &claims.sid).await {
+        Ok(Some(s)) if s.is_valid() && s.identity_id == claims.sub => s,
+        _ => return unauthorized(),
+    };
+    if session.strategy_id == "oauth_app" {
+        return approver_not_allowed("an app session cannot approve another app sign-in");
+    }
+    let settings = resolve_app_oauth(&state, &tenant_id, &repo).await;
+    let age = chrono::Utc::now().timestamp() - session.created_at.as_datetime().timestamp();
+    if age > settings.approval_max_auth_age {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({
+                "error": "reauth_required",
+                "error_description": "sign in again to approve this app",
+                "max_auth_age_seconds": settings.approval_max_auth_age,
+            })),
+        )
+            .into_response();
+    }
     let identity = match repos.identity.get(&tenant_id, &claims.sub).await {
         Ok(Some(i)) if i.is_active => i,
         _ => return unauthorized(),
     };
-    if !session_live {
-        return unauthorized();
-    }
 
     let pending = match open_pending(&state, &tenant_id, &repo, &body.request) {
         Ok(p) => p,
@@ -205,7 +240,6 @@ pub async fn decide(
 
     // The app must still be on the repo's list: removing it from the config
     // ends pending sign-ins too.
-    let settings = resolve_app_oauth(&state, &tenant_id, &repo).await;
     let still_allowed = find_client(&settings, &pending.client_id)
         .map(|c| c.redirect_uris.contains(&pending.redirect_uri))
         .unwrap_or(false);

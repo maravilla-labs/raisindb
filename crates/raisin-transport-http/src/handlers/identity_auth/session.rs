@@ -156,6 +156,30 @@ pub async fn refresh_token(
         }
     }
 
+    // 4b. An app session lives only while its app is still on the repo's list.
+    // Delisting an app ends the sessions it already holds, at their next refresh.
+    if let Some(client_id) = session.client_info.client_id.as_deref() {
+        let listed = match refresh_claims.repository.as_deref() {
+            Some(repo) => super::repo_auth_config::resolve_app_oauth(&state, tenant_id, repo)
+                .await
+                .clients
+                .iter()
+                .any(|c| c.client_id == client_id),
+            None => false,
+        };
+        if !listed {
+            let _ = repos
+                .session
+                .revoke(tenant_id, session_id, "app_client_delisted", "system")
+                .await;
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "APP_CLIENT_NOT_ALLOWED",
+                "This app is no longer allowed to sign in; the session has been ended",
+            ));
+        }
+    }
+
     // 5. Get identity
     let identity = repos
         .identity
