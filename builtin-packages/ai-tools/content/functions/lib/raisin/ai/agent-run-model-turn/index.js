@@ -43,6 +43,7 @@ import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateI
 import { runModelTurn } from './provider.js';
 import { capThought, showReasoning } from '../agent-shared/thoughts.js';
 import { shortenPriorRunResults, stripRunTags } from './context-prior.js';
+import { shortenOlderResults } from './context-older.js';
 
 async function loadAgent(agentRef) {
   const { workspace, path } = splitAgentRef(agentRef);
@@ -111,6 +112,9 @@ async function buildContext(ctx, agentProps, modelId, request, systemPrompt, exc
     history = r.history;
     shortened = r.shortened;
   }
+  // Older results of every run, the current one included, keep only their head.
+  const older = shortenOlderResults(history, agentProps);
+  history = older.history;
   const out = applyBudget(history, {
     budgetTokens: budget,
     maxToolChars: Number(agentProps.max_tool_result_chars) > 0 ? Number(agentProps.max_tool_result_chars) : undefined,
@@ -119,6 +123,7 @@ async function buildContext(ctx, agentProps, modelId, request, systemPrompt, exc
     out.messages = stripRunTags(out.messages);
     out.prior_shortened = shortened;
   }
+  out.older_shortened = older.shortened;
   return out;
 }
 
