@@ -82,6 +82,16 @@ pub async fn token(
                 client_secret,
                 code_verifier: form.code_verifier.clone(),
             };
+            // A code minted for an app sign-in (resource `{issuer}/auth/{repo}`)
+            // is answered with an identity session, not an MCP token.
+            if let Some(repo) = state
+                .oauth_server
+                .open_code(&req.code)
+                .ok()
+                .and_then(|c| raisin_auth::authserver::parse_app_resource(&c.resource))
+            {
+                return super::app_token::redeem(&state, &tenant_info.tenant_id, &repo, &req).await;
+            }
             state
                 .oauth_server
                 .redeem_authorization_code(&tenant_info.tenant_id, &req)

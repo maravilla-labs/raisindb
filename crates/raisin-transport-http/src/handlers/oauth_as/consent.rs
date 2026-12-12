@@ -105,6 +105,71 @@ button{{margin-top:1.25rem;padding:.6rem 1.2rem;font-size:1rem;cursor:pointer;}}
     )
 }
 
+/// Render the built-in sign-in + consent form for an **app** sign-in (resource
+/// `{issuer}/auth/{repo}`), used when the repo names no delegated sign-in page.
+///
+/// Says plainly what the person is agreeing to: the app receives a full session
+/// as them, not a narrowed MCP token.
+pub fn render_app_consent_form(
+    validated: &ValidatedAuthorizationRequest,
+    repo: &str,
+    client_name: &str,
+    device_name: Option<&str>,
+) -> String {
+    let mut hidden_fields = String::new();
+    hidden_fields.push_str(&hidden("response_type", Some("code")));
+    hidden_fields.push_str(&hidden("client_id", Some(&validated.client_id)));
+    hidden_fields.push_str(&hidden("redirect_uri", Some(&validated.redirect_uri)));
+    hidden_fields.push_str(&hidden("state", validated.state.as_deref()));
+    hidden_fields.push_str(&hidden("code_challenge", Some(&validated.code_challenge)));
+    hidden_fields.push_str(&hidden(
+        "code_challenge_method",
+        Some(&validated.code_challenge_method.to_string()),
+    ));
+    hidden_fields.push_str(&hidden("resource", Some(&validated.resource)));
+    hidden_fields.push_str(&hidden("repo", Some(repo)));
+    hidden_fields.push_str(&hidden("device_name", device_name));
+
+    let device = device_name
+        .map(|d| format!(" on <strong>{}</strong>", escape(d)))
+        .unwrap_or_default();
+
+    format!(
+        "<!DOCTYPE html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<title>Sign in</title>\n\
+<style>\n\
+body{{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;}}\n\
+h1{{font-size:1.25rem;}}\n\
+label{{display:block;margin:.75rem 0 .25rem;}} input[type=email],input[type=password]{{width:100%;padding:.5rem;box-sizing:border-box;}}\n\
+button{{margin-top:1.25rem;padding:.6rem 1.2rem;font-size:1rem;cursor:pointer;}}\n\
+</style>\n\
+</head>\n\
+<body>\n\
+<h1>Sign in to <strong>{client}</strong>{device}</h1>\n\
+<p>This signs <strong>{client}</strong> in to <code>{repo}</code> as you. It gets \
+full access to everything your account can do, the same as signing in yourself, \
+and stays signed in until you end the session in your account settings.</p>\n\
+<form method=\"post\" action=\"/authorize\">\n\
+{hidden}\
+<label for=\"email\">Email</label>\n\
+<input id=\"email\" type=\"email\" name=\"email\" autocomplete=\"username\" required>\n\
+<label for=\"password\">Password</label>\n\
+<input id=\"password\" type=\"password\" name=\"password\" autocomplete=\"current-password\" required>\n\
+<button type=\"submit\">Sign in and allow full access</button>\n\
+</form>\n\
+</body>\n\
+</html>",
+        client = escape(client_name),
+        device = device,
+        repo = escape(repo),
+        hidden = hidden_fields,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +197,18 @@ mod tests {
         assert!(html.contains("name=\"repo\" value=\"repo\""));
         assert!(html.contains("name=\"state\" value=\"xyz\""));
         assert!(html.contains("<code>reader</code>"));
+    }
+
+    #[test]
+    fn app_form_states_full_access_and_escapes_the_names() {
+        let html =
+            render_app_consent_form(&validated(), "repo", "<b>Studio</b>", Some("Ada's \"Mac\""));
+        assert!(html.contains("full access"));
+        assert!(html.contains("as you"));
+        assert!(!html.contains("<b>Studio</b>"));
+        assert!(html.contains("&lt;b&gt;Studio&lt;/b&gt;"));
+        assert!(html.contains("name=\"device_name\""));
+        assert!(!html.contains("Ada's \"Mac\""));
     }
 
     #[test]

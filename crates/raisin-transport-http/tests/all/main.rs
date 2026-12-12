@@ -47,5 +47,6 @@ mod http_smoke;
 mod http_snapshot_branches;
 mod http_token_exchange;
 mod mcp_oauth_flow;
+mod oauth_app_clients;
 mod support;
 mod translation_commands_parity;

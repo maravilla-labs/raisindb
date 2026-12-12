@@ -129,6 +129,18 @@ pub(crate) fn auth_routes(state: &AppState) -> Router<AppState> {
             "/auth/{repo}/token-exchange",
             post(crate::handlers::identity_auth::token_exchange_for_repo),
         )
+        // App sign-in through the OAuth authorization server, delegated to the
+        // repo's own sign-in page (`login_url`): inspect, then decide with the
+        // person's own identity token. Under /auth/{repo}/ so the repo's
+        // cors_allowed_origins governs which page may call them.
+        .route(
+            "/auth/{repo}/oauth/request",
+            get(crate::handlers::oauth_as::app_decision::request_info),
+        )
+        .route(
+            "/auth/{repo}/oauth/decision",
+            post(crate::handlers::oauth_as::app_decision::decide),
+        )
         .route(
             "/auth/{repo}/refresh",
             post(crate::handlers::identity_auth::refresh_token),

@@ -83,6 +83,13 @@ pub(crate) fn mcp_resource_url(issuer: &str, repo: &str, branch: &str, slug: &st
     format!("{}/mcp/{repo}/{branch}/{slug}", canonical_origin(issuer))
 }
 
+/// The canonical resource URL of an **app** sign-in: the repository itself,
+/// `{issuer}/auth/{repo}`. The matching identity routes live under the same
+/// path, so it is also where the resulting session's tokens are accepted.
+pub(crate) fn app_resource_url(issuer: &str, repo: &str) -> String {
+    format!("{}/auth/{repo}", canonical_origin(issuer))
+}
+
 /// The RFC 9728 protected-resource metadata URL for an MCP endpoint — the value
 /// a `401` challenge points at so a client can discover the authorization server.
 pub(crate) fn mcp_resource_metadata_url(

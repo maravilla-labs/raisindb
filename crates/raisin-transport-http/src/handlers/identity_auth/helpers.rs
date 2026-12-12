@@ -82,6 +82,30 @@ pub async fn create_session(
     session_seconds: u64,
     actor: &str,
 ) -> Result<(Session, StorageTimestamp), ApiError> {
+    create_session_with_client(
+        session_repo,
+        tenant_id,
+        identity_id,
+        auth_strategy,
+        session_seconds,
+        actor,
+        Default::default(),
+    )
+    .await
+}
+
+/// [`create_session`] for a sign-in that knows something about its client (an
+/// app sign-in labels the session with its `device_name`).
+#[cfg(feature = "storage-rocksdb")]
+pub async fn create_session_with_client(
+    session_repo: &SessionRepository,
+    tenant_id: &str,
+    identity_id: &str,
+    auth_strategy: &str,
+    session_seconds: u64,
+    actor: &str,
+    client_info: raisin_models::auth::ClientInfo,
+) -> Result<(Session, StorageTimestamp), ApiError> {
     use uuid::Uuid;
 
     let session_id = Uuid::new_v4().to_string();
@@ -103,7 +127,7 @@ pub async fn create_session(
                 )
             })?;
 
-    let session = Session::new(
+    let mut session = Session::new(
         session_id,
         tenant_id.to_string(),
         identity_id.to_string(),
@@ -111,6 +135,7 @@ pub async fn create_session(
         token_family,
         expires_at,
     );
+    session.client_info = client_info;
 
     session_repo
         .create(tenant_id, &session, actor)

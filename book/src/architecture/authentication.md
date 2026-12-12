@@ -115,6 +115,10 @@ The repo opts in with `trusted_token_issuers` on its `raisin:RepoAuthConfig` (`r
 
 Every refusal is the same `401 INVALID_TOKEN`; the reason is only logged. The engine then finds the identity by email (or creates it, verified; `allow_registration` does not apply because the issuer vouches for the member), ensures its `raisin:User` node in the repo and **adds** `roles ∩ allowed_roles` to it. Roles granted in the repo are never removed.
 
+### App Sign-in (OAuth app clients)
+
+Native and mobile apps sign a person in through the system browser with OAuth 2.1 and PKCE and receive an ordinary identity session for the repository. The repository opts in per app with `app_clients` on its `raisin:RepoAuthConfig`. See [Signing in native and mobile apps](./oauth-app-clients.md).
+
 ### One-Time Token Strategy
 
 Short-lived tokens for specific purposes like email verification, password reset, or workspace invitations. These tokens are single-use and expire quickly, making them suitable for sensitive operations.

@@ -17,10 +17,18 @@
 //! - [`token`] — `POST /token` (authorization-code exchange + PKCE verification,
 //!   minting a JWT via the resource server's existing signing machinery).
 //!
+//! - [`app_decision`] / `app_token` — the **app** variant of the two: a native
+//!   or mobile app (resource `{issuer}/auth/{repo}`) signs a person in through
+//!   the system browser and receives a normal identity session instead of an
+//!   MCP token. See `book/src/architecture/oauth-app-clients.md`.
+//!
 //! All handlers require the `storage-rocksdb` feature, which is what brings the
 //! `raisin-auth` authorization server, the identity store, and the JWT signer
 //! into the build.
 
+mod app;
+pub mod app_decision;
+mod app_token;
 pub mod authorize;
 mod consent;
 pub mod helpers;

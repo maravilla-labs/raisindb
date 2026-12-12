@@ -22,6 +22,7 @@
 - [SQL Engine and PostgreSQL Wire Protocol](./architecture/sql-engine.md)
 - [CRDT-Based Replication](./architecture/replication.md)
 - [Authentication](./architecture/authentication.md)
+  - [Signing in native and mobile apps](./architecture/oauth-app-clients.md)
 - [Access Control & Authorization](./architecture/access-control.md)
 - [SQL Access Control Extensions](./architecture/sql-access-control.md)
 - [Virtual Nodes: External Systems as Content](./architecture/virtual-nodes.md)

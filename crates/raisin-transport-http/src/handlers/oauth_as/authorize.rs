@@ -20,7 +20,7 @@ use axum::Extension;
 use serde::Deserialize;
 
 use raisin_auth::authserver::{
-    AuthServerError, AuthorizationRequest, IdentityGrants, ResourceOwner,
+    parse_app_resource, AuthServerError, AuthorizationRequest, IdentityGrants, ResourceOwner,
     ValidatedAuthorizationRequest,
 };
 
@@ -49,8 +49,11 @@ pub struct AuthorizeQuery {
     pub code_challenge_method: Option<String>,
     /// Requested scope (space-delimited).
     pub scope: Option<String>,
-    /// Resource indicator: the MCP server URL the token will target.
+    /// Resource indicator: the MCP server URL the token will target, or
+    /// `{issuer}/auth/{repo}` for an app sign-in.
     pub resource: Option<String>,
+    /// App sign-ins only: the device or app label for the session ("Ada's Mac").
+    pub device_name: Option<String>,
 }
 
 impl From<&AuthorizeQuery> for AuthorizationRequest {
@@ -98,6 +101,8 @@ pub struct AuthorizeForm {
     pub email: String,
     /// The resource owner's password.
     pub password: String,
+    /// App sign-ins only: the session label carried through the form.
+    pub device_name: Option<String>,
 }
 
 impl From<&AuthorizeForm> for AuthorizationRequest {
@@ -127,6 +132,10 @@ pub async fn authorize_get(
     headers: HeaderMap,
     Query(query): Query<AuthorizeQuery>,
 ) -> Response {
+    // An app sign-in names the repository itself as the resource.
+    if let Some(repo) = query.resource.as_deref().and_then(parse_app_resource) {
+        return super::app::authorize_get(state, tenant_info, headers, query, repo).await;
+    }
     let req = AuthorizationRequest::from(&query);
     let mut validated = match state
         .oauth_server
@@ -204,6 +213,9 @@ pub async fn authorize_post(
     headers: HeaderMap,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
+    if let Some(repo) = form.resource.as_deref().and_then(parse_app_resource) {
+        return super::app::authorize_post(state, tenant_info, headers, form, repo).await;
+    }
     let tenant_id = tenant_info.tenant_id.clone();
     let req = AuthorizationRequest::from(&form);
 
@@ -255,6 +267,56 @@ pub async fn authorize_post(
     Redirect::to(redirect.as_str()).into_response()
 }
 
+/// Verify an email + password against the identity store, exactly as login
+/// does (active identity, unlocked credentials, bcrypt on the blocking pool,
+/// failed attempts counted), answering one `access_denied` page for every
+/// refusal so the form cannot be used to probe which part was wrong.
+#[cfg(feature = "storage-rocksdb")]
+pub(super) async fn verify_owner_credentials(
+    state: &AppState,
+    tenant_id: &str,
+    email: &str,
+    password: &str,
+) -> Result<raisin_models::auth::Identity, Response> {
+    use crate::handlers::identity_auth::helpers::extract_repos;
+
+    let repos = extract_repos(state).map_err(|e| e.into_response())?;
+    let access_denied =
+        || access_denied_response("Invalid email or password, or insufficient consent");
+
+    // Look up the identity and verify the password (same checks as login).
+    let identity = match repos.identity.find_by_email(tenant_id, email).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return Err(access_denied()),
+        Err(e) => {
+            return Err(server_error_response(&format!(
+                "failed to query identity: {e}"
+            )))
+        }
+    };
+
+    if !identity.is_active {
+        return Err(access_denied());
+    }
+    let credentials = match identity.local_credentials.as_ref() {
+        Some(c) if !c.is_locked() => c,
+        _ => return Err(access_denied()),
+    };
+    // bcrypt on the blocking pool: inline, each sign-in froze every request of the server for ~190 ms.
+    if !raisin_auth::password::verify_password(password, &credentials.password_hash).await {
+        let _ = repos
+            .identity
+            .record_failed_login(tenant_id, &identity.identity_id, 5, 15)
+            .await;
+        return Err(access_denied());
+    }
+    let _ = repos
+        .identity
+        .record_successful_login(tenant_id, &identity.identity_id, "system:oauth-authorize")
+        .await;
+    Ok(identity)
+}
+
 /// Verify the resource owner's credentials and resolve the scopes they may be
 /// granted, reusing the existing identity store, password strategy, user-node
 /// provisioning, and permission resolution.
@@ -279,40 +341,7 @@ async fn authenticate_owner(
     use crate::handlers::identity_auth::user_node::ensure_user_node;
 
     let repos = extract_repos(state).map_err(|e| e.into_response())?;
-
-    let access_denied =
-        || access_denied_response("Invalid email or password, or insufficient consent");
-
-    // Look up the identity and verify the password (same checks as login).
-    let identity = match repos.identity.find_by_email(tenant_id, &form.email).await {
-        Ok(Some(identity)) => identity,
-        Ok(None) => return Err(access_denied()),
-        Err(e) => {
-            return Err(server_error_response(&format!(
-                "failed to query identity: {e}"
-            )))
-        }
-    };
-
-    if !identity.is_active {
-        return Err(access_denied());
-    }
-    let credentials = match identity.local_credentials.as_ref() {
-        Some(c) if !c.is_locked() => c,
-        _ => return Err(access_denied()),
-    };
-    // bcrypt on the blocking pool: inline, each sign-in froze every request of the server for ~190 ms.
-    if !raisin_auth::password::verify_password(&form.password, &credentials.password_hash).await {
-        let _ = repos
-            .identity
-            .record_failed_login(tenant_id, &identity.identity_id, 5, 15)
-            .await;
-        return Err(access_denied());
-    }
-    let _ = repos
-        .identity
-        .record_successful_login(tenant_id, &identity.identity_id, "system:oauth-authorize")
-        .await;
+    let identity = verify_owner_credentials(state, tenant_id, &form.email, &form.password).await?;
 
     // Just-in-time user-node provisioning in the resource's repository. Default
     // roles come from the repo config (never `viewer`), as on every other path.
@@ -378,7 +407,7 @@ pub fn parse_mcp_resource(resource: &str) -> Option<(String, String, String)> {
 }
 
 /// Render an `access_denied` page (HTTP 403) for a failed owner authentication.
-fn access_denied_response(message: &str) -> Response {
+pub(super) fn access_denied_response(message: &str) -> Response {
     use axum::http::StatusCode;
     (
         StatusCode::FORBIDDEN,
@@ -388,7 +417,7 @@ fn access_denied_response(message: &str) -> Response {
 }
 
 /// Render a `server_error` page (HTTP 500) for an internal failure.
-fn server_error_response(detail: &str) -> Response {
+pub(super) fn server_error_response(detail: &str) -> Response {
     use axum::http::StatusCode;
     tracing::error!(detail, "OAuth authorize internal error");
     (

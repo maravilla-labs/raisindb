@@ -171,6 +171,10 @@ pub struct SessionInfo {
     pub user_agent: Option<String>,
     /// IP address
     pub ip_address: Option<String>,
+    /// Name of the device or app (set by app sign-ins), e.g.
+    /// "Maravilla Studio on Ada's Mac"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     /// Created at (ISO 8601)
     pub created_at: String,
     /// Last active (ISO 8601)

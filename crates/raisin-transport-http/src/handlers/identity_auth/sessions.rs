@@ -61,6 +61,7 @@ fn to_info(session: &raisin_models::auth::Session, current_sid: &str) -> Session
         auth_strategy: session.strategy_id.clone(),
         user_agent: session.client_info.user_agent.clone(),
         ip_address: session.client_info.ip_address.clone(),
+        device_name: session.client_info.device_name.clone(),
         created_at: session.created_at.as_datetime().to_rfc3339(),
         last_active_at: session.last_activity_at.as_datetime().to_rfc3339(),
         is_current: session.session_id == current_sid,
