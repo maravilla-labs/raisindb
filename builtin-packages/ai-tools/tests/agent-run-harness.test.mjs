@@ -202,6 +202,27 @@ test('a model turn writes the previous answers, calls the model, persists the tu
   assert.ok(f.events.some((e) => e.type === 'conversation:tool_call_started'));
 });
 
+test('a model turn flags a text-only answer that repeats the last assistant message, and only then', async () => {
+  const PREV = 'The page did not answer twice. Please ask me to continue and I will pick up the open steps again.';
+  const turn = async (answer, { withPrevious = true } = {}) => {
+    const f = fakeRaisin({ completions: [{ content: answer, finish_reason: 'stop', model: 'm', usage: { prompt_tokens: 10, completion_tokens: 5 } }] });
+    seedChat(f);
+    if (withPrevious) {
+      f.put('ai', `${CHAT}/m0`, { node_type: 'raisin:Message', properties: { role: 'assistant', content: PREV, message_type: 'chat' } });
+      f.put('ai', `${CHAT}/m2`, { node_type: 'raisin:Message', properties: { role: 'user', content: 'Please continue with the open steps.', message_type: 'chat' } });
+    }
+    f.runs[RUN] = { status: 'running', run: { run_id: RUN, subject: { workspace: 'ai', path: CHAT }, state: { status: 'running', activity: { activity: 'operating', op: { op_id: `${RUN}/op/3` } } } } };
+    return modelTurn({
+      run_id: RUN, operation_id: `${RUN}/op/3`, attempt: 1, agent_ref: 'functions:/agents/helper', subject: { workspace: 'ai', path: CHAT },
+      request: { tools_offered: [], tool_results: [], context: { facts: { objective: 'x', progress: { model_turns: 0 } } } },
+    });
+  };
+  assert.equal((await turn(PREV)).repeats_previous, true);
+  assert.equal((await turn(`**${PREV}**`)).repeats_previous, true);
+  assert.equal((await turn('I opened the page list and found three apps that still need your attention.')).repeats_previous, undefined);
+  assert.equal((await turn(PREV, { withPrevious: false })).repeats_previous, undefined, 'no previous assistant message');
+});
+
 test('a model turn refuses an operation that is not the run\'s active one', async () => {
   const f = fakeRaisin();
   seedChat(f);

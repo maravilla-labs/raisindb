@@ -246,11 +246,12 @@ export function requestApproval(state, fx) {
   return effectId;
 }
 
-const RUNTIME_STOPS = new Set(['no_progress', 'loop_detected', 'page_unanswered', 'model_failed', 'write_scope_violation']);
+const RUNTIME_STOPS = new Set(['no_progress', 'loop_detected', 'page_unanswered', 'repeated_reply', 'model_failed', 'write_scope_violation']);
 const STOP_REASON_TEXT = {
   no_progress: 'my last steps did not work',
   loop_detected: 'I kept repeating the same step',
   page_unanswered: 'the page did not answer',
+  repeated_reply: 'I could only repeat my last reply',
   model_failed: 'the assistant could not continue',
   write_scope_violation: 'this task tried to change something it was not allowed to',
 };

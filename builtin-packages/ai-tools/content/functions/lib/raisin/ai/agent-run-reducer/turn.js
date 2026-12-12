@@ -27,6 +27,8 @@ function loopHit(state, id, msg) {
   refuse(state, id, msg, { loop_detected: true });
 }
 
+export const REPEAT_STEER = 'You repeated your previous reply word for word. Do not summarize again. Take the next open step now with your tools. If it really cannot be done, say in one sentence what blocks it.';
+
 /** A model turn completed: gate every call, answer domain calls, queue the rest. */
 export function onModelTurn(state, ev, run, fx) {
   const d = ev.data || {};
@@ -39,6 +41,18 @@ export function onModelTurn(state, ev, run, fx) {
   state.last_text = d.message && typeof d.message.text === 'string' ? d.message.text : '';
   state.last_turn = { op_id: ev.operation_id || null, calls: calls.map((c) => c.call_id).filter(Boolean) };
 
+  if (calls.length === 0 && state.after_turn !== 'summarise' && !state.pending_stop && d.repeats_previous === true) {
+    // The model said again, word for word, what it said last. Once per run it is
+    // told so and asked again; a second repeat ends the run with its own reason.
+    if (state.repeat_steered) {
+      note(state, 'repeated_reply', 'the model repeated its previous reply again after being told not to', 'warning');
+      return finishRun(state, fx, { outcome: 'blocked', reason: 'repeated_reply' });
+    }
+    state.repeat_steered = true;
+    note(state, 'repeated_reply', 'the model repeated its previous reply; asking for the next step', 'warning');
+    state.nudge_pending = REPEAT_STEER;
+    return askModel(state, fx);
+  }
   if (calls.length === 0 && state.after_turn !== 'summarise' && shouldNudge(state)) {
     state.nudges = (state.nudges || 0) + 1;
     const open = state.plan.tasks.filter((t) => t.status === 'pending' || t.status === 'in_progress').map((t) => `${t.key} "${t.title}"`);

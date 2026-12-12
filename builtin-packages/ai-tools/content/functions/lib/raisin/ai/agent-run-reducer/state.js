@@ -121,6 +121,8 @@ export function initState(input, seq) {
     refusals: {},
     loop_notice: null,
     restate_next: false,
+    // The one steer a run gives a model that repeats its previous reply.
+    repeat_steered: false,
     // Plan cards to close (superseded or carried-and-pending) on the next projection.
     closed_plans: [],
     finish: null,

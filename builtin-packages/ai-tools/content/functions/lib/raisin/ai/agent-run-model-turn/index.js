@@ -26,6 +26,7 @@
 
 import { log, setContext } from '../agent-shared/logger.js';
 import { buildHistoryFromChat } from '../agent-shared/history.js';
+import { lastAssistantText, repeatsReply } from '../agent-shared/repeat-reply.js';
 import { maybeCompactConversation } from '../agent-shared/compaction.js';
 import { resolveAgentOutboxContext } from '../agent-shared/outbox.js';
 import { createCostRecord } from '../agent-shared/utils.js';
@@ -220,10 +221,15 @@ export async function handler(input = {}) {
         ? 2 : Math.max(0, Number(agentProps.transient_retries) || 0),
     });
 
+    // A text-only answer that repeats the last assistant message the model was shown.
+    const previousReply = lastAssistantText(context.messages);
+    const repeats = !turn.tool_calls.length && previousReply !== null
+      && repeatsReply(turn.message && turn.message.text, previousReply);
     const output = {
       message: turn.message,
       tool_calls: turn.tool_calls,
       finish_reason: turn.finish_reason,
+      ...(repeats ? { repeats_previous: true } : {}),
       usage: turn.usage,
       model: turn.model,
       context: {
