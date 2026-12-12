@@ -364,13 +364,20 @@ async fn budget_exhaustion_fails_the_child_honestly() {
         Some(5),
         "an unspecified budget gets half the spare"
     );
-    // Live children's budgets are not set aside: the parent keeps its own
-    // spare while they work, and only what they actually spend counts.
+    // What the parent may still LEND subtracts its live children (10 - 1 - 5);
+    // its own steps are not held back by them (see `check_before_op`).
     let prec = h.rec(&parent).await;
     assert_eq!(
         raisin_agent_runtime::budget::spare(&prec, T0).operations,
-        Some(10)
+        Some(4)
     );
+    assert!(raisin_agent_runtime::budget::check_before_op(
+        &prec,
+        &raisin_agent_runtime::record::OperationKind::ModelTurn,
+        false,
+        T0
+    )
+    .is_none());
 
     let child = out.child_run_id;
     h.driver(planner(vec![tool_op(), tool_op()]), executor(0))
@@ -394,10 +401,11 @@ async fn budget_exhaustion_fails_the_child_honestly() {
     );
     let prec = h.rec(&parent).await;
     assert_eq!(prec.usage.child_operations, 1);
-    // What the child used counts against the parent (1 of 10).
+    // The failed child's hold is released; what it used stays counted
+    // (10 - 1 used - 5 still held by the live second child).
     assert_eq!(
         raisin_agent_runtime::budget::spare(&prec, T0).operations,
-        Some(9)
+        Some(4)
     );
 
     // A parent with nothing left cannot lend anything.

@@ -98,6 +98,21 @@ pub fn tree_used(rec: &AgentRunRecord) -> RunUsage {
     t
 }
 
+/// What a run may still LEND counts its live children's budgets too: the
+/// budgets handed to concurrent children plus the parent's own use never
+/// exceed the parent's limits, even though the parent's own steps go on
+/// while they work.
+fn lent_used(rec: &AgentRunRecord) -> RunUsage {
+    let mut t = tree_used(rec);
+    for link in rec.children.iter().filter(|l| l.is_live()) {
+        let r = &link.reserved;
+        t.operations += r.max_operations.unwrap_or(0);
+        t.model_calls += r.max_model_calls.unwrap_or(0);
+        t.input_tokens += r.max_total_tokens.unwrap_or(0);
+    }
+    t
+}
+
 /// What `rec` can still lend a new child, per budget: `None` = unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Spare {
@@ -111,9 +126,10 @@ pub struct Spare {
     pub wall_ms: Option<u64>,
 }
 
-/// The spare budget of `rec` at `now_ms`.
+/// The budget `rec` can still lend a new child at `now_ms`: its limits minus
+/// its use and what its live children hold.
 pub fn spare(rec: &AgentRunRecord, now_ms: u64) -> Spare {
-    let t = tree_used(rec);
+    let t = lent_used(rec);
     let b = &rec.budgets;
     Spare {
         operations: b.max_operations.map(|l| l.saturating_sub(t.operations)),
