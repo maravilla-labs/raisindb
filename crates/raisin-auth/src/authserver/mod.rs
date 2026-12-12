@@ -58,6 +58,7 @@
 //! granted scopes from the same role/group set, so a token issued here gates
 //! exactly the operations the identity is entitled to.
 
+pub mod app;
 pub mod authorize;
 pub mod code_codec;
 pub mod error;
@@ -74,6 +75,10 @@ use std::sync::Arc;
 
 use raisin_locks::LockManagerHandle;
 
+pub use app::{
+    app_client, app_resource_url, clean_device_name, parse_app_resource, PendingAuthorization,
+    MAX_DEVICE_NAME_CHARS, PENDING_AUTHORIZATION_TTL_SECONDS, PENDING_KIND,
+};
 pub use authorize::{
     issue_authorization_code, validate_authorization_request, AuthorizationRequest, ResourceOwner,
     ValidatedAuthorizationRequest, AUTH_CODE_TTL_SECONDS,
@@ -226,6 +231,75 @@ where
         Ok((client, validated))
     }
 
+    /// Validate an authorization request for a client that is **not** in the
+    /// store (an operator-configured app client, see [`app`]).
+    pub fn begin_authorization_for_client(
+        &self,
+        client: &OAuthClient,
+        req: &AuthorizationRequest,
+    ) -> AuthServerResult<ValidatedAuthorizationRequest> {
+        if req.client_id != client.client_id {
+            return Err(AuthServerError::InvalidClient(format!(
+                "unknown client_id '{}'",
+                req.client_id
+            )));
+        }
+        validate_authorization_request(req, client)
+    }
+
+    /// Issue the code for an app sign-in: like [`Self::complete_authorization`]
+    /// but the code also carries the device label the session will get.
+    pub async fn complete_app_authorization(
+        &self,
+        tenant_id: &str,
+        validated: &ValidatedAuthorizationRequest,
+        owner: &ResourceOwner,
+        device_name: Option<String>,
+    ) -> AuthServerResult<String> {
+        let now = chrono::Utc::now().timestamp();
+        let mut code = issue_authorization_code(validated, owner, tenant_id, now);
+        code.device_name = device_name;
+        self.codec.seal(&code)
+    }
+
+    /// Open a code without redeeming it, so the token endpoint can see which
+    /// kind of grant it is (and which repository it belongs to) before it
+    /// decides how to authenticate the client. Redemption still re-opens it.
+    pub fn open_code(&self, value: &str) -> AuthServerResult<AuthorizationCode> {
+        self.codec.open(value)
+    }
+
+    /// Seal a pending app authorization into the `request` handle for a
+    /// delegated sign-in page.
+    pub fn seal_pending(&self, pending: &PendingAuthorization) -> AuthServerResult<String> {
+        self.codec.seal_pending(pending)
+    }
+
+    /// Open a `request` handle, refusing an expired one.
+    pub fn open_pending(&self, value: &str) -> AuthServerResult<PendingAuthorization> {
+        let pending = self.codec.open_pending(value)?;
+        if pending.is_expired(chrono::Utc::now().timestamp()) {
+            return Err(AuthServerError::InvalidRequest(
+                "authorization request has expired".to_string(),
+            ));
+        }
+        Ok(pending)
+    }
+
+    /// Claim a pending authorization for decision, `false` when it was decided
+    /// before. One request yields at most one code (or one denial).
+    pub async fn claim_pending(&self, pending: &PendingAuthorization) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        let key = raisin_locks::scoped_key(
+            &pending.tenant_id,
+            &pending.repository,
+            "main",
+            &format!("oauth:pending:{}", pending.id),
+        );
+        self.claim_once(&key, &pending.client_id, (pending.expires_at - now).max(1))
+            .await
+    }
+
     /// Issue a single-use authorization code for a validated request and an
     /// authenticated resource owner.
     ///
@@ -262,7 +336,22 @@ where
             .ok_or_else(|| {
                 AuthServerError::InvalidClient(format!("unknown client_id '{}'", req.client_id))
             })?;
-        authenticate_client(&client, &req.client_id, req.client_secret.as_deref())?;
+        self.redeem_authorization_code_for(tenant_id, &client, req, true)
+            .await
+    }
+
+    /// [`Self::redeem_authorization_code`] for a client the caller already
+    /// resolved (an operator-configured app client is not in the store).
+    /// `issue_refresh` is `false` for an app grant: its session refreshes
+    /// through the identity refresh endpoint, never through this server.
+    pub async fn redeem_authorization_code_for(
+        &self,
+        tenant_id: &str,
+        client: &OAuthClient,
+        req: &AuthorizationCodeTokenRequest,
+        issue_refresh: bool,
+    ) -> AuthServerResult<IssuedGrant> {
+        authenticate_client(client, &req.client_id, req.client_secret.as_deref())?;
 
         // The code carries its own grant; nothing is looked up.
         let code = self.codec.open(&req.code)?;
@@ -293,9 +382,12 @@ where
         }
 
         let grant = exchange_authorization_code(req, &code, now)?;
-        let refresh_token = self
-            .mint_refresh_token(&client, &grant, refresh::new_family_id(), now)
-            .await?;
+        let refresh_token = if issue_refresh {
+            self.mint_refresh_token(client, &grant, refresh::new_family_id(), now)
+                .await?
+        } else {
+            None
+        };
 
         Ok(IssuedGrant {
             grant,
@@ -842,3 +934,6 @@ mod tests {
         assert_eq!(err.code(), "invalid_client");
     }
 }
+
+#[cfg(test)]
+mod app_tests;

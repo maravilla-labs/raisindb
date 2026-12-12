@@ -206,6 +206,7 @@ pub fn issue_authorization_code(
         resource: validated.resource.clone(),
         scope: owner.granted_scopes.join(" "),
         expires_at: now + AUTH_CODE_TTL_SECONDS,
+        device_name: None,
     }
 }
 

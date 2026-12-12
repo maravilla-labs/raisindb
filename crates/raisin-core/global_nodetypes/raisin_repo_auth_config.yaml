@@ -74,4 +74,26 @@ properties:
       its Ed25519 signature must verify against the keys at jwks_uri, and only
       roles listed in allowed_roles are granted. Empty closes the exchange.
     default: []
+
+  - name: app_clients
+    type: Array
+    required: false
+    title: App OAuth Clients
+    description: >-
+      Native and mobile apps allowed to sign people in through the OAuth
+      authorization server and receive a normal identity session (resource
+      {issuer}/auth/{repo}). Each entry is an object { client_id, client_name,
+      redirect_uris }; redirect URIs match exactly. A dynamically registered
+      client is never an app client. Empty refuses every app sign-in.
+    default: []
+
+  - name: login_url
+    type: String
+    required: false
+    title: App Sign-in Page
+    description: >-
+      Page the authorization endpoint sends people to for an app sign-in
+      instead of its built-in password form. Its origin must be listed in
+      cors_allowed_origins. The page approves with the person's own identity
+      token at POST /auth/{repo}/oauth/decision.
 allowed_children: []

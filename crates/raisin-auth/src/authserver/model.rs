@@ -56,6 +56,10 @@ pub struct AuthorizationCode {
     pub scope: String,
     /// Expiry (Unix seconds). Codes are short-lived (RFC 6749 §4.1.2 recommends ≤10 min).
     pub expires_at: i64,
+    /// For an app sign-in (resource `{issuer}/auth/{repo}`): the device or app
+    /// name the resulting session is labelled with. Absent for MCP grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 impl AuthorizationCode {

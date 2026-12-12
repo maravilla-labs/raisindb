@@ -154,6 +154,12 @@ pub struct ClientInfo {
     /// Geographic location (country/city)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+
+    /// Human-readable name of the device or app the session belongs to
+    /// ("Maravilla Studio on Ada's Mac"), shown in the session list. Set by
+    /// app sign-ins (OAuth app clients); absent for browser logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 /// One-time token for various purposes (magic links, password reset, etc.)

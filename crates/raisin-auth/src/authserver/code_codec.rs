@@ -49,6 +49,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use raisin_crypto::SecretBox;
 
+use super::app::PendingAuthorization;
 use super::error::{AuthServerError, AuthServerResult};
 use super::model::AuthorizationCode;
 
@@ -67,6 +68,23 @@ pub trait AuthorizationCodeCodec: Send + Sync {
     /// tampered payload, one sealed under a different key, or plain garbage. A
     /// caller must not be able to tell those apart.
     fn open(&self, value: &str) -> AuthServerResult<AuthorizationCode>;
+
+    /// Seal a pending app authorization into the opaque `request` handle given
+    /// to a delegated sign-in page. Codecs that do not support delegated
+    /// sign-in keep this default and the feature stays off.
+    fn seal_pending(&self, _pending: &PendingAuthorization) -> AuthServerResult<String> {
+        Err(AuthServerError::ServerError(
+            "this authorization code codec does not support delegated sign-in".to_string(),
+        ))
+    }
+
+    /// Open a `request` handle. Anything unreadable (tampered, sealed under
+    /// another key, an authorization code, garbage) is one `invalid_request`.
+    fn open_pending(&self, _value: &str) -> AuthServerResult<PendingAuthorization> {
+        Err(AuthServerError::InvalidRequest(
+            "authorization request is not valid".to_string(),
+        ))
+    }
 }
 
 /// The production codec: AES-256-GCM via [`raisin_crypto::SecretBox`], the same
@@ -132,6 +150,30 @@ impl AuthorizationCodeCodec for SealedCodeCodec {
             .map_err(|_| invalid())?;
         serde_json::from_slice(&json).map_err(|_| invalid())
     }
+
+    fn seal_pending(&self, pending: &PendingAuthorization) -> AuthServerResult<String> {
+        let json = serde_json::to_vec(pending).map_err(|e| {
+            AuthServerError::ServerError(format!("authorization request could not be encoded: {e}"))
+        })?;
+        #[allow(deprecated)]
+        let sealed = self.secret_box.encrypt_bytes(&json).map_err(|e| {
+            AuthServerError::ServerError(format!("authorization request could not be sealed: {e}"))
+        })?;
+        Ok(URL_SAFE_NO_PAD.encode(sealed))
+    }
+
+    fn open_pending(&self, value: &str) -> AuthServerResult<PendingAuthorization> {
+        let invalid =
+            || AuthServerError::InvalidRequest("authorization request is not valid".to_string());
+        let sealed = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
+        #[allow(deprecated)]
+        let json = self
+            .secret_box
+            .decrypt_bytes(&sealed)
+            .map_err(|_| invalid())?;
+        let pending: PendingAuthorization = serde_json::from_slice(&json).map_err(|_| invalid())?;
+        pending.checked()
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +196,7 @@ mod tests {
             resource: "https://db.example.com/mcp/studio/main/studio".to_string(),
             scope: "reader".to_string(),
             expires_at: 1_800_000_000,
+            device_name: None,
         }
     }
 
@@ -208,6 +251,53 @@ mod tests {
             .open(&tampered)
             .expect_err("AES-GCM must reject a modified payload");
         assert_eq!(err.code(), "invalid_grant");
+    }
+
+    fn pending() -> PendingAuthorization {
+        PendingAuthorization {
+            kind: super::super::app::PENDING_KIND.to_string(),
+            id: "p-1".to_string(),
+            tenant_id: "tenant-a".to_string(),
+            repository: "studio".to_string(),
+            client_id: "studio-desktop".to_string(),
+            redirect_uri: "mstudio://oauth/callback".to_string(),
+            state: Some("s".to_string()),
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_string(),
+            code_challenge_method: CodeChallengeMethod::S256,
+            resource: "https://db.example.com/auth/studio".to_string(),
+            client_name: "Studio".to_string(),
+            device_name: None,
+            expires_at: 1_800_000_000,
+        }
+    }
+
+    #[test]
+    fn a_pending_request_round_trips_and_is_not_a_code() {
+        let codec = SealedCodeCodec::new(&[7u8; 32]);
+        let handle = codec.seal_pending(&pending()).unwrap();
+        assert_eq!(codec.open_pending(&handle).unwrap(), pending());
+        // A request handle is not an authorization code ...
+        assert_eq!(codec.open(&handle).unwrap_err().code(), "invalid_grant");
+        // ... and a code is not a request handle.
+        let code = codec.seal(&code()).unwrap();
+        assert_eq!(
+            codec.open_pending(&code).unwrap_err().code(),
+            "invalid_request"
+        );
+    }
+
+    #[test]
+    fn a_tampered_or_foreign_request_is_rejected() {
+        let codec = SealedCodeCodec::new(&[7u8; 32]);
+        let handle = codec.seal_pending(&pending()).unwrap();
+        let mut bytes = URL_SAFE_NO_PAD.decode(&handle).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        assert!(codec.open_pending(&URL_SAFE_NO_PAD.encode(&bytes)).is_err());
+        assert!(SealedCodeCodec::new(&[8u8; 32])
+            .open_pending(&handle)
+            .is_err());
+        assert!(codec.open_pending("garbage").is_err());
     }
 
     #[test]

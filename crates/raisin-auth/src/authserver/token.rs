@@ -238,6 +238,7 @@ mod tests {
             resource: "https://db.example.com/mcp/repo/main/srv".to_string(),
             scope: "reader".to_string(),
             expires_at,
+            device_name: None,
         }
     }
 

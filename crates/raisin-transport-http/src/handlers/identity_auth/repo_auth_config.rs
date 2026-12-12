@@ -24,7 +24,7 @@
 #[cfg(feature = "storage-rocksdb")]
 use raisin_models::auth::AuthContext;
 #[cfg(feature = "storage-rocksdb")]
-use raisin_models::auth::{RepoAuthConfig, TrustedTokenIssuer};
+use raisin_models::auth::{AppOAuthClient, RepoAuthConfig, TrustedTokenIssuer};
 #[cfg(feature = "storage-rocksdb")]
 use raisin_models::nodes::properties::PropertyValue;
 
@@ -170,9 +170,110 @@ pub async fn resolve_trusted_issuers(
     }
 }
 
+/// What a repo allows for app sign-ins through the OAuth authorization server.
+#[cfg(feature = "storage-rocksdb")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppOAuthSettings {
+    /// Apps that may obtain a full identity session.
+    pub clients: Vec<AppOAuthClient>,
+    /// The sign-in and consent page, when the repo delegates it.
+    pub login_url: Option<String>,
+    /// The repo's `cors_allowed_origins`: `login_url` must be on one.
+    pub allowed_origins: Vec<String>,
+}
+
+/// The app-client settings of a `raisin:RepoAuthConfig` node's properties.
+///
+/// Lenient per entry like [`trusted_issuers_from_properties`]: an entry that is
+/// not an object, has an empty `client_id` or has no redirect URI can never
+/// match a request and is skipped.
+#[cfg(feature = "storage-rocksdb")]
+pub fn app_oauth_from_properties(
+    properties: &std::collections::HashMap<String, PropertyValue>,
+) -> AppOAuthSettings {
+    let clients = match properties.get("app_clients") {
+        Some(PropertyValue::Array(items)) => items
+            .iter()
+            .filter_map(|item| serde_json::to_value(item).ok())
+            .filter_map(|v| serde_json::from_value::<AppOAuthClient>(v).ok())
+            .filter(|c| !c.client_id.is_empty() && !c.redirect_uris.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let login_url = match properties.get("login_url") {
+        Some(PropertyValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    };
+    let allowed_origins = match properties.get("cors_allowed_origins") {
+        Some(PropertyValue::Array(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                PropertyValue::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    AppOAuthSettings {
+        clients,
+        login_url,
+        allowed_origins,
+    }
+}
+
+/// The app-client settings of `repo`. Empty (no app may sign in) when the repo
+/// has no config node, the node is of another type or the read fails: an
+/// unreadable config must not open the door.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn resolve_app_oauth(state: &AppState, tenant_id: &str, repo: &str) -> AppOAuthSettings {
+    let service = state.node_service_for_context(
+        tenant_id,
+        repo,
+        CONFIG_BRANCH,
+        CONFIG_WORKSPACE,
+        Some(AuthContext::system()),
+    );
+    match service.get_by_path(&format!("/config/repos/{repo}")).await {
+        Ok(Some(node)) if node.node_type == "raisin:RepoAuthConfig" => {
+            app_oauth_from_properties(&node.properties)
+        }
+        _ => AppOAuthSettings::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "storage-rocksdb")]
+    #[test]
+    fn app_clients_are_read_leniently() {
+        let props: std::collections::HashMap<String, PropertyValue> =
+            serde_json::from_value(serde_json::json!({
+                "app_clients": [
+                    { "client_id": "studio-desktop", "client_name": "Studio",
+                      "redirect_uris": ["mstudio://oauth/callback"] },
+                    "junk",
+                    { "client_id": "", "client_name": "x", "redirect_uris": ["a://b"] },
+                    { "client_id": "no-uris", "client_name": "x", "redirect_uris": [] }
+                ],
+                "login_url": " https://studio.example.test/oauth/consent ",
+                "cors_allowed_origins": ["https://studio.example.test"]
+            }))
+            .unwrap();
+        let got = app_oauth_from_properties(&props);
+        assert_eq!(got.clients.len(), 1);
+        assert_eq!(got.clients[0].client_id, "studio-desktop");
+        assert_eq!(
+            got.login_url.as_deref(),
+            Some("https://studio.example.test/oauth/consent")
+        );
+        assert_eq!(got.allowed_origins, vec!["https://studio.example.test"]);
+        assert_eq!(
+            app_oauth_from_properties(&Default::default()),
+            AppOAuthSettings::default()
+        );
+    }
 
     #[test]
     fn sanitize_strips_viewer() {

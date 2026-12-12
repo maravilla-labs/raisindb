@@ -50,6 +50,26 @@ pub struct TrustedTokenIssuer {
     pub allowed_roles: Vec<String>,
 }
 
+/// A native or mobile app that may sign people in to this repository through
+/// the OAuth 2.1 authorization server and receive a normal identity session
+/// (resource `{issuer}/auth/{repo}`).
+///
+/// Only an operator writes these. A client registered through dynamic client
+/// registration is never an app client: the entry here is what pins the
+/// `client_id`, the display name the consent page shows and the exact redirect
+/// URIs, so a random client cannot ask a person for a full session under a
+/// name of its choosing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppOAuthClient {
+    /// The fixed public `client_id` the app presents.
+    pub client_id: String,
+    /// Name the consent page shows ("Maravilla Studio").
+    pub client_name: String,
+    /// Exact redirect URIs (custom scheme such as `mstudio://oauth/callback`,
+    /// or `http://127.0.0.1:<port>/callback` for loopback).
+    pub redirect_uris: Vec<String>,
+}
+
 /// Repository-level authentication configuration.
 ///
 /// Controls authentication behavior for a specific repository,
@@ -107,6 +127,20 @@ pub struct RepoAuthConfig {
     /// exchange is closed for this repo.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_token_issuers: Vec<TrustedTokenIssuer>,
+
+    /// Apps allowed to obtain full identity sessions through the OAuth
+    /// authorization server (`resource={issuer}/auth/{repo}`). Empty (the
+    /// default) means no app can: such a request is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_clients: Vec<AppOAuthClient>,
+
+    /// Sign-in and consent page the authorization endpoint sends people to for
+    /// an app sign-in, instead of its built-in password form. Its origin must
+    /// be one of [`cors_allowed_origins`](Self::cors_allowed_origins). The page
+    /// approves with the person's own identity token at
+    /// `POST /auth/{repo}/oauth/decision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_url: Option<String>,
 }
 
 impl Default for RepoAuthConfig {
@@ -121,6 +155,8 @@ impl Default for RepoAuthConfig {
             anonymous_enabled: None,
             cors_allowed_origins: Vec::new(),
             trusted_token_issuers: Vec::new(),
+            app_clients: Vec::new(),
+            login_url: None,
         }
     }
 }
