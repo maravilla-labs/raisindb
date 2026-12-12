@@ -215,3 +215,131 @@ async fn names_with_separators_or_control_bytes_are_refused_at_create() -> Resul
         .is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_agent_sandbox_head_cannot_be_moved_by_hand() -> Result<()> {
+    let (s, _dir) = storage().await?;
+    s.branches()
+        .create_branch(
+            TENANT,
+            REPO,
+            "agent_sandbox/h",
+            "u",
+            None,
+            Some("main".into()),
+            false,
+            false,
+        )
+        .await?;
+    let head = s
+        .branches()
+        .get_branch(TENANT, REPO, "agent_sandbox/h")
+        .await?
+        .unwrap()
+        .head;
+    assert!(s
+        .branches()
+        .set_head(TENANT, REPO, "agent_sandbox/h", head)
+        .await
+        .is_err());
+    Ok(())
+}
+
+/// A replica applies a ResetBranch op against its OWN copy of the source and
+/// ends with the origin's data and head; a replica whose source is behind the
+/// op's revision refuses (and keeps what it had) instead of copying a source
+/// that is missing entries.
+#[tokio::test]
+async fn a_replica_applying_a_reset_ends_with_the_sources_data() -> Result<()> {
+    use raisin_replication::{OpType, Operation, VectorClock};
+    use raisin_rocksdb::replication::OperationApplicator;
+    use std::sync::Arc;
+
+    let (s, _dir) = storage().await?;
+    let main = BranchScope::new(TENANT, REPO, "main");
+    s.archetypes()
+        .create(main, archetype("t:Old"), commit())
+        .await?;
+    s.branches()
+        .create_branch(
+            TENANT,
+            REPO,
+            "agent_sandbox/h",
+            "u",
+            None,
+            Some("main".into()),
+            false,
+            false,
+        )
+        .await?;
+    let sandbox = BranchScope::new(TENANT, REPO, "agent_sandbox/h");
+    s.archetypes()
+        .create(sandbox, archetype("t:Trial"), commit())
+        .await?;
+    s.archetypes()
+        .create(main, archetype("t:New"), commit())
+        .await?;
+    let main_head = s
+        .branches()
+        .get_branch(TENANT, REPO, "main")
+        .await?
+        .unwrap()
+        .head;
+
+    let applicator = OperationApplicator::new(
+        s.db().clone(),
+        s.event_bus(),
+        Arc::new(s.branches_impl().clone()),
+    );
+    let mut record = s
+        .branches()
+        .get_branch(TENANT, REPO, "agent_sandbox/h")
+        .await?
+        .unwrap();
+    let op = |head: raisin_hlc::HLC| {
+        let mut record = record.clone();
+        record.head = head;
+        Operation {
+            op_id: uuid::Uuid::new_v4(),
+            op_seq: 1,
+            cluster_node_id: "origin".to_string(),
+            timestamp_ms: 0,
+            vector_clock: VectorClock::new(),
+            tenant_id: TENANT.to_string(),
+            repo_id: REPO.to_string(),
+            branch: "agent_sandbox/h".to_string(),
+            op_type: OpType::ResetBranch {
+                branch: record,
+                from_branch: "main".to_string(),
+            },
+            revision: Some(head),
+            actor: "system".to_string(),
+            message: None,
+            is_system: true,
+            agent: None,
+            acknowledged_by: Default::default(),
+        }
+    };
+
+    // The origin reset to a revision this node's main has not reached.
+    let ahead = raisin_hlc::HLC::new(main_head.timestamp_ms + 1_000_000, 0);
+    assert!(applicator.apply_operation(&op(ahead)).await.is_err());
+    assert!(
+        has(&s, "agent_sandbox/h", "t:Trial").await,
+        "refused: unchanged"
+    );
+
+    // At main's head it applies: data and head both follow.
+    applicator.apply_operation(&op(main_head)).await?;
+    record = s
+        .branches()
+        .get_branch(TENANT, REPO, "agent_sandbox/h")
+        .await?
+        .unwrap();
+    assert_eq!(record.head, main_head);
+    assert_eq!(record.created_from, Some(main_head));
+    assert!(has(&s, "agent_sandbox/h", "t:Old").await);
+    assert!(has(&s, "agent_sandbox/h", "t:New").await);
+    assert!(!has(&s, "agent_sandbox/h", "t:Trial").await);
+    Ok(())
+}

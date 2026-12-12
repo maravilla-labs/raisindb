@@ -169,6 +169,12 @@ pub enum OpType {
     /// Create or update a branch
     UpdateBranch { branch: Branch },
 
+    /// Reset a branch to another branch's state: the branch's data is dropped
+    /// and `from_branch`'s entries up to `branch.head` are copied in, then the
+    /// record is replaced by `branch`. Each node applies it against its OWN
+    /// copy of `from_branch` (a fork's copy is not shipped as keys either).
+    ResetBranch { branch: Branch, from_branch: String },
+
     /// Create revision metadata (for revision history/log)
     /// This metadata is essential for displaying commit history and tracking changes
     CreateRevisionMeta { revision_meta: RevisionMeta },

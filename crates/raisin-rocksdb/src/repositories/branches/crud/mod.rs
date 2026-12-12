@@ -536,6 +536,14 @@ impl BranchRepository for BranchRepositoryImpl {
             )));
         }
 
+        // An agent sandbox is only ever replaced as a whole (`reset_branch`):
+        // a pointer move leaves its merge base and its data out of step.
+        if raisin_storage::agent_sandbox::is_agent_sandbox(branch_name) {
+            return Err(raisin_error::Error::Validation(format!(
+                "Cannot move the head of agent sandbox branch '{branch_name}': use reset_branch"
+            )));
+        }
+
         // The head is a pointer into the branch's OWN keys. Moving it backwards
         // is consistent (entries above it are simply not visible) and is the
         // deliberate rollback this call is for. Moving it FORWARD to a revision

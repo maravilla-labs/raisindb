@@ -391,14 +391,30 @@ impl OperationExecutor for FunctionOperationExecutor {
                     return failed(OpOutcome::Failed, "tool_error", "operation names no tool");
                 };
                 let args = input.get("args").cloned().unwrap_or_else(|| json!({}));
+                // Held for the whole call: a reset of the sandbox waits for it.
+                let mut _sandbox_gate = None;
                 let branch = match sandbox_target(&ctx, tool) {
                     Ok(None) => ctx.scope.branch.clone(),
-                    Ok(Some(branch)) => match self.sandbox_ready(&ctx, &branch).await {
-                        Ok(()) => branch,
-                        Err(message) => {
-                            return failed(OpOutcome::Blocked, "sandbox_unavailable", message)
+                    Ok(Some(branch)) => {
+                        _sandbox_gate = raisin_storage::agent_sandbox::try_enter_branch(
+                            &ctx.scope.tenant_id,
+                            &ctx.scope.repo_id,
+                            &branch,
+                        );
+                        if _sandbox_gate.is_none() {
+                            return failed(
+                                OpOutcome::Blocked,
+                                "sandbox_resetting",
+                                format!("the sandbox branch '{branch}' is being reset; try again"),
+                            );
                         }
-                    },
+                        match self.sandbox_ready(&ctx, &branch).await {
+                            Ok(()) => branch,
+                            Err(message) => {
+                                return failed(OpOutcome::Blocked, "sandbox_unavailable", message)
+                            }
+                        }
+                    }
                     Err(message) => {
                         return failed(OpOutcome::Blocked, "sandbox_unavailable", message)
                     }

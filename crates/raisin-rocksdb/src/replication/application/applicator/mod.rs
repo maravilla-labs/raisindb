@@ -433,6 +433,13 @@ impl OperationApplicator {
                 self.apply_update_branch(&op.tenant_id, &op.repo_id, branch, op)
                     .await
             }
+            OpType::ResetBranch {
+                branch,
+                from_branch,
+            } => {
+                self.apply_reset_branch(&op.tenant_id, &op.repo_id, branch, from_branch, op)
+                    .await
+            }
             OpType::CreateRevisionMeta { revision_meta } => {
                 self.apply_create_revision_meta(&op.tenant_id, &op.repo_id, revision_meta, op)
                     .await

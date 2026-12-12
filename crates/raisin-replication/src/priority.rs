@@ -54,6 +54,7 @@ impl OperationPriority {
             OpType::UpdateWorkspace { .. }
             | OpType::DeleteWorkspace { .. }
             | OpType::UpdateBranch { .. }
+            | OpType::ResetBranch { .. }
             | OpType::DeleteBranch { .. }
             | OpType::CreateTag { .. }
             | OpType::DeleteTag { .. }

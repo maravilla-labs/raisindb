@@ -109,6 +109,62 @@ impl OperationApplicator {
         Ok(())
     }
 
+    /// Apply a branch reset: the same purge and copy the origin ran, taken from
+    /// THIS node's copy of the source branch. Unlike `UpdateBranch` this may
+    /// move the head backwards, so it has no last-write-wins guard; the replay
+    /// engine applies it individually, never folded into a newer update.
+    ///
+    /// The source must already be at the revision the origin copied from. If
+    /// this node is behind, the apply fails (and is retried) rather than copy a
+    /// source that is missing entries, which would leave the branch different
+    /// from the origin's.
+    pub(in crate::replication::application) async fn apply_reset_branch(
+        &self,
+        tenant_id: &str,
+        repo_id: &str,
+        branch: &raisin_context::Branch,
+        from_branch: &str,
+        op: &Operation,
+    ) -> Result<()> {
+        use raisin_storage::BranchRepository;
+        tracing::info!(
+            "Applying branch reset: {}/{}/{} from '{}' (origin node {}, head {})",
+            tenant_id,
+            repo_id,
+            branch.name,
+            from_branch,
+            op.cluster_node_id,
+            branch.head
+        );
+        let source = self
+            .branch_repo
+            .get_branch(tenant_id, repo_id, from_branch)
+            .await?
+            .ok_or_else(|| {
+                raisin_error::Error::NotFound(format!(
+                    "reset of '{}' needs branch '{from_branch}', which this node does not have yet",
+                    branch.name
+                ))
+            })?;
+        if source.head < branch.head {
+            return Err(raisin_error::Error::storage(format!(
+                "reset of '{}' needs '{from_branch}' at {}, this node is at {}",
+                branch.name, branch.head, source.head
+            )));
+        }
+        self.branch_repo
+            .reset_local(
+                tenant_id,
+                repo_id,
+                &branch.name,
+                from_branch,
+                branch.head,
+                Some(branch),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Apply a revision metadata creation operation
     pub(in crate::replication::application) async fn apply_create_revision_meta(
         &self,

@@ -41,6 +41,52 @@ pub fn agent_sandbox_branch(agent_ref: &str) -> Option<String> {
     agent_key(agent_ref).map(|k| format!("{AGENT_SANDBOX_PREFIX}{k}"))
 }
 
+// ---- the reset gate -------------------------------------------------------
+//
+// A reset replaces everything a branch holds. A tool call running on that
+// branch at the same moment would read a half-copied keyspace or write into
+// the range being purged. Every tool call on a sandbox holds the branch's gate
+// for READING while it runs; a reset takes it for WRITING, so it waits for the
+// calls in flight and keeps new ones out (a waiting writer makes
+// `try_enter_branch` fail) until it is done. Per process: a reset applied on a
+// replica takes the replica's own gate.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use once_cell::sync::Lazy;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+
+static GATES: Lazy<Mutex<HashMap<String, Arc<RwLock<()>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn gate(tenant: &str, repo: &str, branch: &str) -> Arc<RwLock<()>> {
+    let key = format!("{tenant}\0{repo}\0{branch}");
+    let mut gates = GATES.lock().unwrap_or_else(|p| p.into_inner());
+    gates.entry(key).or_default().clone()
+}
+
+/// Enter a branch to run a tool call on it. `None` while a reset of the branch
+/// is running or waiting to run: the caller answers "try again", it never runs
+/// the call on a branch that is being replaced. Hold the guard for the whole call.
+pub fn try_enter_branch(
+    tenant: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<OwnedRwLockReadGuard<()>> {
+    gate(tenant, repo, branch).try_read_owned().ok()
+}
+
+/// Take a branch for a reset: waits for the calls in flight to finish and keeps
+/// new ones out until the guard is dropped.
+pub async fn lock_branch_for_reset(
+    tenant: &str,
+    repo: &str,
+    branch: &str,
+) -> OwnedRwLockWriteGuard<()> {
+    gate(tenant, repo, branch).write_owned().await
+}
+
 /// Refuse a tenant, repository or branch name that cannot safely be part of a
 /// storage key. Keys are `{tenant}\0{repo}\0{branch}\0…`, and a purge deletes
 /// the range `[…{branch}\0, …{branch}\x01)`: a name carrying a separator or any
@@ -105,5 +151,21 @@ mod tests {
         for ok in ["main", "agent_sandbox/helper", "feature/x-1", "ünï"] {
             assert!(validate_key_name("branch", ok).is_ok(), "{ok:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_reset_waits_for_calls_in_flight_and_keeps_new_ones_out() {
+        let call = try_enter_branch("t", "r", "agent_sandbox/g").expect("free branch");
+        let reset = tokio::spawn(lock_branch_for_reset("t", "r", "agent_sandbox/g"));
+        tokio::task::yield_now().await;
+        // The reset is waiting on the running call: nobody new gets in.
+        assert!(try_enter_branch("t", "r", "agent_sandbox/g").is_none());
+        // Another branch is not affected.
+        assert!(try_enter_branch("t", "r", "agent_sandbox/other").is_some());
+        drop(call);
+        let guard = reset.await.unwrap();
+        assert!(try_enter_branch("t", "r", "agent_sandbox/g").is_none());
+        drop(guard);
+        assert!(try_enter_branch("t", "r", "agent_sandbox/g").is_some());
     }
 }

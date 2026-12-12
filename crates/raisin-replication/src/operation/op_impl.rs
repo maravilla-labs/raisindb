@@ -79,7 +79,9 @@ impl Operation {
             | OpType::DeleteWorkspace { workspace_id } => {
                 OperationTarget::Workspace(workspace_id.clone())
             }
-            OpType::UpdateBranch { branch } => OperationTarget::Branch(branch.name.clone()),
+            OpType::UpdateBranch { branch } | OpType::ResetBranch { branch, .. } => {
+                OperationTarget::Branch(branch.name.clone())
+            }
             OpType::CreateRevisionMeta { revision_meta } => {
                 OperationTarget::Branch(revision_meta.branch.clone())
             }

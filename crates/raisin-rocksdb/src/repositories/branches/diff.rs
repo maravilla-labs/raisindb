@@ -100,52 +100,96 @@ impl BranchRepositoryImpl {
             deleted: Vec::new(),
         };
 
-        for ((node_id, locale), (workspace, operation, revision)) in changes {
-            // Resolve the node's path at the revision where it last changed
-            // (mirrors RevisionRepository::list_changed_nodes). A tombstone or a
-            // missing version yields None (e.g. some deletes).
-            let node_key = crate::keys::node_key_versioned(
-                tenant_id, repo_id, branch, &workspace, &node_id, &revision,
-            );
-            let path = match self
-                .db
-                .get_cf(cf_nodes, &node_key)
-                .map_err(|e| raisin_error::Error::storage(e.to_string()))?
-            {
-                // Through the one decoder: a StorageNode blob embeds no path
-                // (it lives in NODE_PATH), and a legacy full blob's embedded
-                // path answers to the Phase 10 read rule.
-                Some(bytes) if !bytes.starts_with(b"TOMBSTONE") => {
-                    crate::mvcc_read::deserialize_node_with_path(
-                        &self.db, &bytes, tenant_id, repo_id, branch, &workspace, &node_id,
-                        &revision, &revision,
-                    )
-                    .ok()
-                    .map(|n| n.path)
-                }
-                _ => None,
+        // What a node IS at each end decides how it is classified, not the
+        // operation a revision happened to record: an update written as an
+        // upsert is recorded `Added` in some paths, and a delete leaves only a
+        // tombstone to resolve a path from. `Some(path)` = the node exists
+        // (path `None` only when it could not be decoded).
+        let state_at = |branch_name: &str,
+                        workspace: &str,
+                        node_id: &str,
+                        revision: &HLC|
+         -> Result<Option<Option<String>>> {
+            let prefix =
+                crate::keys::node_key_prefix(tenant_id, repo_id, branch_name, workspace, node_id);
+            let Some((blob_revision, bytes)) =
+                crate::mvcc_read::newest_at_or_before(&self.db, cf_nodes, &prefix, Some(revision))?
+            else {
+                return Ok(None);
             };
-
-            let operation_str = match operation {
-                ChangeOperation::Added => "added",
-                ChangeOperation::Modified => "modified",
-                ChangeOperation::Deleted => "deleted",
-                ChangeOperation::Reordered => "reordered",
+            if crate::keys::is_tombstone_value(&bytes) {
+                return Ok(None);
             }
-            .to_string();
+            // Through the one decoder: a StorageNode blob embeds no path (it
+            // lives in NODE_PATH), and a legacy full blob's embedded path
+            // answers to the Phase 10 read rule.
+            Ok(Some(
+                crate::mvcc_read::deserialize_node_with_path(
+                    &self.db,
+                    &bytes,
+                    tenant_id,
+                    repo_id,
+                    branch_name,
+                    workspace,
+                    node_id,
+                    revision,
+                    &blob_revision,
+                )
+                .ok()
+                .map(|n| n.path),
+            ))
+        };
+
+        for ((node_id, locale), (workspace, operation, _revision)) in changes {
+            let head_state = state_at(branch, &workspace, &node_id, &current.head)?;
+            let base_state = state_at(
+                base_branch,
+                &workspace,
+                &node_id,
+                &divergence.common_ancestor,
+            )?;
+
+            let (bucket, operation_str, path) = if locale.is_some() {
+                // A translation overlay: the node's own existence is not what
+                // changed, keep what the revision recorded.
+                let path = head_state.clone().flatten();
+                match operation {
+                    ChangeOperation::Added => ("added", "added", path),
+                    ChangeOperation::Deleted => ("deleted", "deleted", path),
+                    ChangeOperation::Modified => ("modified", "modified", path),
+                    ChangeOperation::Reordered => ("modified", "reordered", path),
+                }
+            } else {
+                match (base_state, head_state) {
+                    // Added on the branch (and not removed again).
+                    (None, Some(path)) => ("added", "added", path),
+                    // Existed at the merge base, gone at the head: the path is
+                    // the one it had at the base.
+                    (Some(path), None) => ("deleted", "deleted", path),
+                    // Present at both ends: an edit, or a reorder.
+                    (Some(_), Some(path)) => {
+                        if operation == ChangeOperation::Reordered {
+                            ("modified", "reordered", path)
+                        } else {
+                            ("modified", "modified", path)
+                        }
+                    }
+                    // Added and deleted again on the branch: nothing to show.
+                    (None, None) => continue,
+                }
+            };
 
             let info = NodeDiffInfo {
                 node_id,
                 workspace,
                 path,
-                operation: operation_str,
+                operation: operation_str.to_string(),
                 translation_locale: locale,
             };
-
-            match operation {
-                ChangeOperation::Added => diff.added.push(info),
-                ChangeOperation::Deleted => diff.deleted.push(info),
-                ChangeOperation::Modified | ChangeOperation::Reordered => diff.modified.push(info),
+            match bucket {
+                "added" => diff.added.push(info),
+                "deleted" => diff.deleted.push(info),
+                _ => diff.modified.push(info),
             }
         }
 

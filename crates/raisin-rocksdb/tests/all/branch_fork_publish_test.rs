@@ -2273,3 +2273,94 @@ async fn cross_branch_copy_carries_referenced_node_types() -> Result<()> {
 
     Ok(())
 }
+
+/// What a node IS at the merge base and at the head decides its place in the
+/// diff: an edited existing node is `modified` (never `added`), a deleted one
+/// keeps the path it had, a node created on the branch is `added`, and a node
+/// created and deleted again on the branch does not show.
+#[tokio::test]
+async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
+    use raisin_models::nodes::properties::PropertyValue;
+    let t = TestStorage::new().await?;
+    let storage = &t.storage;
+    let nodes = storage.nodes();
+    let main = || StorageScope::new(TENANT, REPO, "main", WORKSPACE);
+    let side = || StorageScope::new(TENANT, REPO, "side", WORKSPACE);
+
+    nodes
+        .create(main(), make_node("/keep", "raisin:Page"), no_validation())
+        .await?;
+    nodes
+        .create(main(), make_node("/gone", "raisin:Page"), no_validation())
+        .await?;
+    storage
+        .branches()
+        .create_branch(
+            TENANT,
+            REPO,
+            "side",
+            "test-user",
+            None,
+            Some("main".to_string()),
+            false,
+            false,
+        )
+        .await?;
+
+    // Edit /keep, delete /gone, add /fresh, add and remove /flash: all on `side`.
+    let mut keep = nodes
+        .get_by_path(side(), "/keep", None)
+        .await?
+        .expect("forked node");
+    keep.properties
+        .insert("title".to_string(), PropertyValue::String("v2".to_string()));
+    nodes
+        .update(
+            side(),
+            keep,
+            raisin_storage::UpdateNodeOptions {
+                validate_schema: false,
+                allow_type_change: true,
+                operation_meta: None,
+            },
+        )
+        .await?;
+    nodes
+        .delete_by_path(side(), "/gone", DeleteNodeOptions::default())
+        .await?;
+    nodes
+        .create(side(), make_node("/fresh", "raisin:Page"), no_validation())
+        .await?;
+    nodes
+        .create(side(), make_node("/flash", "raisin:Page"), no_validation())
+        .await?;
+    nodes
+        .delete_by_path(side(), "/flash", DeleteNodeOptions::default())
+        .await?;
+
+    let diff = storage
+        .branches_impl()
+        .diff_branches(TENANT, REPO, "side", "main")
+        .await?;
+    let paths = |v: &Vec<raisin_context::NodeDiffInfo>| {
+        let mut p: Vec<Option<String>> = v.iter().map(|n| n.path.clone()).collect();
+        p.sort();
+        p
+    };
+    assert_eq!(
+        paths(&diff.modified),
+        vec![Some("/keep".to_string())],
+        "{diff:?}"
+    );
+    assert_eq!(
+        paths(&diff.deleted),
+        vec![Some("/gone".to_string())],
+        "{diff:?}"
+    );
+    assert_eq!(
+        paths(&diff.added),
+        vec![Some("/fresh".to_string())],
+        "{diff:?}"
+    );
+    Ok(())
+}
