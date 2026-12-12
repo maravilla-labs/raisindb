@@ -396,6 +396,10 @@ impl BranchRepository for BranchRepositoryImpl {
                 .write(batch)
                 .map_err(|e| raisin_error::Error::storage(e.to_string()))?;
 
+            // The record is gone; give its data back too (a replica does the
+            // same when it applies the delete).
+            super::purge::purge_branch_in_background(&self.db, tenant_id, repo_id, branch_name);
+
             if let Some(ref capture) = self.operation_capture {
                 if capture.is_enabled() {
                     let _op = capture

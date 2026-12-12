@@ -180,6 +180,9 @@ impl OperationApplicator {
             .write(batch)
             .map_err(|e| raisin_error::Error::storage(e.to_string()))?;
 
+        // The origin purged the branch's data; so does every replica.
+        crate::repositories::purge_branch_in_background(&self.db, tenant_id, repo_id, branch_id);
+
         tracing::info!(
             "✅ Branch deleted successfully: {}/{}/{}",
             tenant_id,

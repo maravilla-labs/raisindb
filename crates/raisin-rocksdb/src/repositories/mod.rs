@@ -37,6 +37,7 @@ mod workspaces;
 pub use archetypes::ArchetypeRepositoryImpl;
 pub use audit::{RocksDBAuditRepo, DEFAULT_AUDIT_READ_LIMIT};
 pub(crate) use branches::lock_branch_record;
+pub(crate) use branches::purge_branch_in_background;
 pub use branches::BranchRepositoryImpl;
 pub(crate) use branches::HeadWrite;
 pub use compound_index::CompoundIndexRepositoryImpl;

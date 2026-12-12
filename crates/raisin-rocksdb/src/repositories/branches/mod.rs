@@ -17,9 +17,11 @@ mod diff;
 mod divergence;
 mod head;
 mod merge;
+mod purge;
 
 pub(crate) use crud::HeadWrite;
 pub(crate) use head::lock_branch_record;
+pub(crate) use purge::purge_branch_in_background;
 
 use crate::jobs::JobDataStore;
 use raisin_storage::jobs::JobRegistry;
