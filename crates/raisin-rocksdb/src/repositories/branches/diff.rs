@@ -140,14 +140,20 @@ impl BranchRepositoryImpl {
             ))
         };
 
+        // The revision the base state is read at. The walk finds the merge base
+        // through revision records; a fork whose fork revision left none (a head
+        // written without a commit) has no common ancestor there, and reading
+        // the base at the empty revision would call every edit an addition. The
+        // branch remembers the revision it was forked at.
+        let base_revision = if divergence.common_ancestor == HLC::new(0, 0) {
+            current.created_from.unwrap_or(divergence.common_ancestor)
+        } else {
+            divergence.common_ancestor
+        };
+
         for ((node_id, locale), (workspace, operation, _revision)) in changes {
             let head_state = state_at(branch, &workspace, &node_id, &current.head)?;
-            let base_state = state_at(
-                base_branch,
-                &workspace,
-                &node_id,
-                &divergence.common_ancestor,
-            )?;
+            let base_state = state_at(base_branch, &workspace, &node_id, &base_revision)?;
 
             let (bucket, operation_str, path) = if locale.is_some() {
                 // A translation overlay: the node's own existence is not what
