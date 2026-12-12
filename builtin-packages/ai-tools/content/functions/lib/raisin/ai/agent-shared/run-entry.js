@@ -139,22 +139,26 @@ export function nodeDevGrant(agentProps) {
   return clean.length ? { roots: clean } : null;
 }
 
-/** Functions under this path are the harness's own (plans, questions, memory, the transcript): they stay on the run's branch. */
+/** Functions under this path are the harness's own (plans, questions, memory, the transcript): they never run on a sandbox. */
 const SANDBOX_HARNESS_PREFIX = '/lib/raisin/ai/';
 
 /**
- * The tools of an agent with `tool_sandbox: true` that run on the agent's
- * sandbox branch (`agent_sandbox/<agent key>`): its own function tools, never
- * the harness's. The BRANCH is not named here; the engine derives it from the
- * run's agent, so a run can only reach its own agent's sandbox. A visitor's run
- * never gets one. Null = no routing.
+ * The tools of an agent that run on its sandbox branch (`agent_sandbox/<agent
+ * key>`): exactly the function paths in the agent's `sandbox_tools` list that
+ * are also among the run's resolved function tools. Every other tool, the
+ * agent's normal ones included, keeps applying its changes on the
+ * conversation's branch. The BRANCH is not named here; the engine derives it
+ * from the run's agent, so a run can only reach its own agent's sandbox. The
+ * harness's own functions are never routed, and a visitor's run never gets a
+ * sandbox. Null = no routing.
  */
 export function toolSandbox(agentProps, tools, visitor) {
-  if (visitor || !agentProps || agentProps.tool_sandbox !== true) return null;
+  if (visitor || !agentProps || !Array.isArray(agentProps.sandbox_tools) || !agentProps.sandbox_tools.length) return null;
+  const wanted = new Set(agentProps.sandbox_tools.filter((p) => typeof p === 'string' && p));
   const paths = [];
   for (const t of Array.isArray(tools) ? tools : []) {
     const p = t && t.kind === 'function' && typeof t.function_path === 'string' ? t.function_path : '';
-    if (p && !p.startsWith(SANDBOX_HARNESS_PREFIX) && !paths.includes(p)) paths.push(p);
+    if (p && wanted.has(p) && !p.startsWith(SANDBOX_HARNESS_PREFIX) && !paths.includes(p)) paths.push(p);
   }
   return paths.length ? { tools: paths } : null;
 }

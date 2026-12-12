@@ -1372,4 +1372,36 @@ mod sandbox {
             .err();
         assert!(err.map_or(true, |e| !is_sandbox_refusal(&e)));
     }
+
+    /// A write that names a branch may only name the sandbox itself.
+    #[tokio::test]
+    async fn branch_taking_writes_may_only_name_the_sandbox_itself() {
+        let own = "agent_sandbox/helper";
+        let api = api_on(own);
+        let named_other = |e: Option<raisin_error::Error>| matches!(e, Some(raisin_error::Error::Forbidden(m)) if m.contains("may only name the agent sandbox branch"));
+        // target main, source main, or a different sandbox: all refused before any callback.
+        for (src, dst) in [
+            (own, "main"),
+            ("main", own),
+            ("main", "main"),
+            (own, "agent_sandbox/other"),
+        ] {
+            let e = api.node_apply_child_order("ws", "/p", src, dst).await.err();
+            assert!(named_other(e), "{src} -> {dst}");
+        }
+        // copyNodes is refused outright, whatever it names.
+        let e = api.branch_copy_nodes(own, own, json!({})).await.err();
+        assert!(is_sandbox_refusal(&e.unwrap()));
+        // Naming only the sandbox passes the guard (the missing callback is the only failure left).
+        let e = api.node_apply_child_order("ws", "/p", own, own).await.err();
+        assert!(!named_other(e));
+    }
+
+    /// Off a sandbox the guard changes nothing.
+    #[tokio::test]
+    async fn main_may_name_any_branch() {
+        let api = api_on("main");
+        let e = api.node_apply_child_order("ws", "/p", "a", "b").await.err();
+        assert!(!matches!(e, Some(raisin_error::Error::Forbidden(m)) if m.contains("sandbox")));
+    }
 }

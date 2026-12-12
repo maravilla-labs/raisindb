@@ -195,6 +195,23 @@ impl RaisinFunctionApi {
         Ok(())
     }
 
+    /// On an agent sandbox, a branch-taking WRITE may only name the execution
+    /// branch itself: `main` (or any other branch) as a source or target would
+    /// let a trial reach state outside its sandbox. Off a sandbox this is a
+    /// no-op, so nothing else changes behavior.
+    pub(crate) fn require_own_branch(&self, what: &str, named: &[&str]) -> Result<()> {
+        if !raisin_storage::agent_sandbox::is_agent_sandbox(&self.context.branch) {
+            return Ok(());
+        }
+        match named.iter().find(|b| **b != self.context.branch) {
+            None => Ok(()),
+            Some(other) => Err(raisin_error::Error::Forbidden(format!(
+                "{what} may only name the agent sandbox branch itself ({}), not '{other}'",
+                self.context.branch
+            ))),
+        }
+    }
+
     /// Get captured logs
     pub fn get_logs(&self) -> Vec<LogEntry> {
         self.logs.lock().unwrap().clone()
@@ -291,6 +308,10 @@ impl FunctionApi for RaisinFunctionApi {
         source_branch: &str,
         target_branch: &str,
     ) -> Result<()> {
+        self.require_own_branch(
+            "raisin.nodes.applyChildOrder",
+            &[source_branch, target_branch],
+        )?;
         self.impl_node_apply_child_order(workspace, parent_path, source_branch, target_branch)
             .await
     }

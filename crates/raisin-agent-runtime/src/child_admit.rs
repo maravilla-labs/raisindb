@@ -181,8 +181,25 @@ fn executor_config(
     };
     if let Some(Value::Object(extra)) = &req.executor_config {
         for (k, v) in extra {
-            if k != "node_dev" {
+            // The grants a run carries are the parent's, never the request's:
+            // `node_dev` is narrowed below, and `tool_sandbox` (which routes
+            // tool calls to the agent's sandbox branch, system-created runs
+            // only) is inherited unchanged or absent.
+            if k != "node_dev" && k != "tool_sandbox" {
                 cfg.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    // The sandbox branch is derived from the run's agent. A child under a
+    // different agent would route the inherited tool list to THAT agent's
+    // sandbox, so it is refused rather than re-derived.
+    if cfg.contains_key("tool_sandbox") {
+        if let Some(child_agent) = &req.agent_ref {
+            if parent.agent_ref.as_ref() != Some(child_agent) {
+                return refusal(
+                    "sandbox_agent_mismatch",
+                    "a child of a run with sandboxed tools must run as the parent's agent",
+                );
             }
         }
     }

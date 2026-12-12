@@ -283,3 +283,46 @@ async fn spawn_is_idempotent_and_a_snapshot_references_a_parent_checkpoint() {
         .unwrap_err();
     assert!(matches!(&err, ServiceError::Refused(r) if r.code == "context_too_large"));
 }
+
+#[tokio::test]
+async fn a_child_cannot_set_or_widen_its_sandbox_routing() {
+    let h = Harness::manual();
+    let mut req = h.request("/p");
+    req.executor_config = Some(json!({ "tool_sandbox": { "tools": ["/lib/mine/search"] } }));
+    req.agent_ref = Some("/agents/helper".into());
+    let parent = h.create_with(req).await;
+
+    // The request's own tool_sandbox is dropped; the parent's is inherited as is.
+    let widen = spawn_req(
+        "w",
+        json!({ "executor_config": { "tool_sandbox": { "tools": ["/lib/mine/search", "/lib/mine/other"] } } }),
+    );
+    let child = spawn(&h, &parent, widen).await.child_run_id;
+    let cfg = h.rec(&child).await.executor_config.unwrap();
+    assert_eq!(
+        cfg["tool_sandbox"],
+        json!({ "tools": ["/lib/mine/search"] })
+    );
+
+    // A parent without routing cannot be given one by a child request.
+    let plain_parent = h.create("/q").await;
+    let smuggle = spawn_req(
+        "s",
+        json!({ "executor_config": { "tool_sandbox": { "tools": ["/lib/mine/search"] } } }),
+    );
+    let child = spawn(&h, &plain_parent, smuggle).await.child_run_id;
+    let cfg = h.rec(&child).await.executor_config;
+    assert!(cfg.map_or(true, |c| c.get("tool_sandbox").is_none()));
+
+    // A different agent would reach another agent's sandbox: refused.
+    let other = spawn_req("o", json!({ "agent_ref": "/agents/other" }));
+    let err = h
+        .svc
+        .spawn_child(&h.scope, &parent, other, &alice(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, ServiceError::Refused(r) if r.code == "sandbox_agent_mismatch"),
+        "{err:?}"
+    );
+}
