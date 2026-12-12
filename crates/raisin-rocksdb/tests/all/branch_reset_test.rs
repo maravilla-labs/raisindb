@@ -148,57 +148,6 @@ async fn reset_refuses_protected_missing_and_self() -> Result<()> {
 }
 
 #[tokio::test]
-async fn set_head_refuses_to_move_forward_past_the_data_but_allows_back() -> Result<()> {
-    let (s, _dir) = storage().await?;
-    let main = BranchScope::new(TENANT, REPO, "main");
-    s.branches()
-        .create_branch(
-            TENANT,
-            REPO,
-            "side",
-            "u",
-            None,
-            Some("main".into()),
-            false,
-            false,
-        )
-        .await?;
-    let side_head = s
-        .branches()
-        .get_branch(TENANT, REPO, "side")
-        .await?
-        .unwrap()
-        .head;
-    s.archetypes()
-        .create(main, archetype("t:More"), commit())
-        .await?;
-    let main_head = s
-        .branches()
-        .get_branch(TENANT, REPO, "main")
-        .await?
-        .unwrap()
-        .head;
-    assert!(main_head > side_head);
-    assert!(s
-        .branches()
-        .set_head(TENANT, REPO, "side", main_head)
-        .await
-        .is_err());
-    assert_eq!(
-        s.branches()
-            .get_branch(TENANT, REPO, "side")
-            .await?
-            .unwrap()
-            .head,
-        side_head
-    );
-    s.branches()
-        .set_head(TENANT, REPO, "side", side_head)
-        .await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn names_with_separators_or_control_bytes_are_refused_at_create() -> Result<()> {
     let (s, _dir) = storage().await?;
     for bad in ["a\0b", "main\0", "x\x01", "line\nbreak", ""] {

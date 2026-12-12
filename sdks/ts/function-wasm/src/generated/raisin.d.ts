@@ -65,6 +65,7 @@ declare namespace raisin {
     function compare(branch: string, baseBranch: string): Promise<any>;
     function copyNodes(sourceBranch: string, targetBranch: string, opts: any): Promise<any>;
     function diff(branch: string, baseBranch: string): Promise<any>;
+    function reset(branch: string, fromBranch: string): Promise<any>;
   }
 
   namespace crypto {

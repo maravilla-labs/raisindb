@@ -854,6 +854,29 @@ pub mod branches {
         crate::wire::decode_json_as(&raw)
     }
 
+    /// `raisin.branches.reset` — registry method `branches_reset`.
+    pub fn reset(branch: &str, from_branch: &str) -> crate::Result<::serde_json::Value> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(branch)?,
+            ::serde_json::to_value(from_branch)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("branches_reset", &args)?;
+        crate::wire::decode_json(&raw)
+    }
+
+    /// Typed form of `reset`. `T` is inferred from the binding site
+    /// (turbofish is unavailable when the method takes a JSON argument).
+    pub fn reset_as<T: ::serde::de::DeserializeOwned>(branch: &str, from_branch: &str) -> crate::Result<T> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(branch)?,
+            ::serde_json::to_value(from_branch)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("branches_reset", &args)?;
+        crate::wire::decode_json_as(&raw)
+    }
+
 }
 
 pub mod crypto {

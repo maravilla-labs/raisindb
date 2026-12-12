@@ -2364,3 +2364,59 @@ async fn branch_diff_classifies_by_state_at_base_and_head() -> Result<()> {
     );
     Ok(())
 }
+
+/// `set_head` moves a head backwards (the stranded-write repair) but never
+/// forward past the branch's own data: that is `reset_branch`'s job.
+#[tokio::test]
+async fn set_head_refuses_to_move_forward_past_the_data_but_allows_back() -> Result<()> {
+    let t = TestStorage::new().await?;
+    let storage = &t.storage;
+    let nodes = storage.nodes();
+    let main = || StorageScope::new(TENANT, REPO, "main", WORKSPACE);
+
+    nodes
+        .create(main(), make_node("/one", "raisin:Page"), no_validation())
+        .await?;
+    storage
+        .branches()
+        .create_branch(
+            TENANT,
+            REPO,
+            "side",
+            "test-user",
+            None,
+            Some("main".to_string()),
+            false,
+            false,
+        )
+        .await?;
+    let head_of = |name: &'static str| async move {
+        Ok::<_, raisin_error::Error>(
+            storage
+                .branches()
+                .get_branch(TENANT, REPO, name)
+                .await?
+                .expect("branch")
+                .head,
+        )
+    };
+    let side_head = head_of("side").await?;
+    nodes
+        .create(main(), make_node("/two", "raisin:Page"), no_validation())
+        .await?;
+    let main_head = head_of("main").await?;
+    assert!(main_head > side_head);
+
+    assert!(storage
+        .branches()
+        .set_head(TENANT, REPO, "side", main_head)
+        .await
+        .is_err());
+    assert_eq!(head_of("side").await?, side_head);
+    // Not forward: allowed.
+    storage
+        .branches()
+        .set_head(TENANT, REPO, "side", side_head)
+        .await?;
+    Ok(())
+}

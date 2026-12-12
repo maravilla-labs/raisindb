@@ -18,6 +18,8 @@ env:
   CARGO_TERM_COLOR: always
   BINDGEN_EXTRA_CLANG_ARGS: "-D__STDC_NO_ATOMICS__"
   SKIP_ADMIN_BUILD: '1'
+  # The rocksdb suites log every operation at info/debug: millions of lines.
+  RUST_LOG: warn
 
 jobs:
   sandbox:
@@ -61,7 +63,7 @@ jobs:
           status=0
           for crate in raisin-storage raisin-agent-runtime raisin-functions raisin-sql-execution raisin-rocksdb; do
             echo "::group::cargo test -p $crate"
-            cargo test -p "$crate" --no-fail-fast -- $FILTER || status=1
+            timeout 45m cargo test -p "$crate" --no-fail-fast -- $FILTER || status=1
             echo "::endgroup::"
             df -h / | tail -1
           done

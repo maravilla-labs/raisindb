@@ -260,6 +260,11 @@ export namespace branches {
     return call("branches_diff", argsOf([jsonString(branch), jsonString(baseBranch)]));
   }
 
+  /** `raisin.branches.reset` — registry method `branches_reset`. Returns raw JSON. */
+  export function reset(branch: string, fromBranch: string): string {
+    return call("branches_reset", argsOf([jsonString(branch), jsonString(fromBranch)]));
+  }
+
 }
 
 export namespace crypto {

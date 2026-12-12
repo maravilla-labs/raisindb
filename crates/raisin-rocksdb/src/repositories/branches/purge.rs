@@ -75,8 +75,12 @@ pub(crate) fn purge_branch_keys(
     Ok(purged)
 }
 
-/// Compact the purged ranges so the space is actually returned. Runs a long,
-/// synchronous RocksDB job: call it from a blocking thread, never inline.
+/// Compact the purged ranges so the space is returned at once. Test-only: the
+/// engine leaves it to RocksDB, whose ordinary compactions drop the range
+/// tombstones and the keys they cover. An explicit compaction run on a blocking
+/// thread after the delete kept three delete-branch tests from ever finishing
+/// (the runtime waits for blocking tasks when it is dropped).
+#[cfg(test)]
 pub(crate) fn compact_branch_ranges(db: &DB, tenant: &str, repo: &str, branch: &str) {
     let (lo, hi) = branch_range(tenant, repo, branch);
     for (name, _) in cfs_to_copy() {
@@ -86,9 +90,9 @@ pub(crate) fn compact_branch_ranges(db: &DB, tenant: &str, repo: &str, branch: &
     }
 }
 
-/// Purge now, compact in the background. A failure to purge is logged and
-/// never fails the delete: the record is already gone and a retry of the
-/// delete (or the next repair) finishes it.
+/// Purge now. A failure to purge is logged and never fails the delete: the
+/// record is already gone and a retry of the delete (or the next repair)
+/// finishes it.
 pub(crate) fn purge_branch_in_background(db: &Arc<DB>, tenant: &str, repo: &str, branch: &str) {
     match purge_branch_keys(db, tenant, repo, branch) {
         Ok(cfs) => {
@@ -99,12 +103,6 @@ pub(crate) fn purge_branch_in_background(db: &Arc<DB>, tenant: &str, repo: &str,
                 column_families = cfs.len(),
                 "branch data purged"
             );
-            let db = Arc::clone(db);
-            let (t, r, b) = (tenant.to_string(), repo.to_string(), branch.to_string());
-            // Fire and forget: the delete does not wait for compaction.
-            drop(tokio::task::spawn_blocking(move || {
-                compact_branch_ranges(&db, &t, &r, &b)
-            }));
         }
         Err(e) => {
             tracing::warn!(tenant, repo, branch, error = %e, "branch data could not be purged");

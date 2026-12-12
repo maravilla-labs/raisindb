@@ -2483,7 +2483,7 @@ async fn test_raisin_api_surface_snapshot() {
     expect("flows", vec!["run"]);
     // Only the two zone methods: the rest of date lives on the native Date.
     expect("date", vec!["fromZone", "toZone"]);
-    expect("branches", vec!["compare", "copyNodes", "diff"]);
+    expect("branches", vec!["compare", "copyNodes", "diff", "reset"]);
     expect("scheduler", vec!["cancel", "get", "list", "schedule"]);
     expect("platform", vec!["hook"]);
     expect("tasks", vec!["complete", "create"]);

@@ -237,6 +237,11 @@ func (BranchesAPI) Diff(branch string, baseBranch string) (json.RawMessage, erro
 	return callJSON("branches_diff", []any{branch, baseBranch})
 }
 
+// Reset calls the RaisinDB registry method "branches_reset".
+func (BranchesAPI) Reset(branch string, fromBranch string) (json.RawMessage, error) {
+	return callJSON("branches_reset", []any{branch, fromBranch})
+}
+
 // CryptoAPI is the `raisin.crypto` namespace.
 type CryptoAPI struct{}
 

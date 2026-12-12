@@ -931,6 +931,7 @@ fn test_count_over_node_type_in_is_not_pushed_down() {
 /// default branch: the count shortcut used to ignore the scan's branch.
 #[test]
 fn count_star_counts_the_branch_the_scan_names() {
+    use raisin_sql::logical_plan::{AggregateExpr, AggregateFunction};
     let count = |branch: Option<&str>| {
         let mut scan = scan_nodes("nodes");
         if let LogicalPlan::Scan {
