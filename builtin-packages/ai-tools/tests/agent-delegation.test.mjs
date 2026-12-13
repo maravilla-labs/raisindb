@@ -292,3 +292,10 @@ test('delegate-task is spawn keyed by task: the same task finds its first child'
   assert.equal(st.payload.status, 'completed');
   assert.equal(st.payload.result, 'Reviewed');
 });
+
+test('a child that runs its own reducer keeps all its tools whatever the grant', () => {
+  const tools = [{ name: 'try-code', function_path: '/lib/b/try-code' }, { name: 'artifact-apply', function_path: '/lib/b/artifact-apply' }];
+  const r = narrowTools(tools, ['try-code', 'nodes-create'], { mayDelegate: false, fixed: true });
+  assert.deepEqual(r.tools.map((t) => t.name), ['try-code', 'artifact-apply']);
+  assert.deepEqual(r.refused, []);
+});
