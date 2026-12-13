@@ -227,7 +227,8 @@ test('a child of an agent with skills is offered load-skill, even when the paren
   const builder = await f.api.nodes.get('functions', '/agents/builder');
   f.put('functions', '/agents/builder', {
     ...builder,
-    properties: { ...builder.properties, global_skills: false, skills: [{ 'raisin:path': '/lib-skills/building-an-automation', 'raisin:workspace': 'functions' }] },
+    // A plain agent (no `run_reducer`): a reducer agent keeps all its tools whatever the grant.
+    properties: { ...builder.properties, run_reducer: undefined, global_skills: false, skills: [{ 'raisin:path': '/lib-skills/building-an-automation', 'raisin:workspace': 'functions' }] },
   });
 
   const env = await spawn({ agent_ref: '/agents/builder', key: 'b', objective: 'Build the reminder', tools: ['search'], __raisin_context: at(1, FN.spawn) });

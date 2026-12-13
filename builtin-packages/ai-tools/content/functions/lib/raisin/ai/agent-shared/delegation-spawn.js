@@ -220,7 +220,7 @@ export async function spawnChild(input, { functionPath, taskBinding = null } = {
   // `load-skill` exactly when the agent would be.
   const hasSkills = (await childSkills(childProps)).length > 0;
   const { tools: agentTools } = await resolveRunTools(childProps, { hasSkills });
-  const { tools, refused } = narrowTools(agentTools, spec.tools, { mayDelegate });
+  const { tools, refused } = narrowTools(agentTools, spec.tools, { mayDelegate, fixed: !!childProps.run_reducer });
   if (refused.length) {
     throw invalid(`${childPath} does not offer: ${refused.join(', ')}. Its tools: ${agentTools.map((t) => t.name).join(', ') || 'none'}.`);
   }

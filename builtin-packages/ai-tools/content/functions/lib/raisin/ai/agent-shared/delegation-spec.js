@@ -474,9 +474,14 @@ function invalidAgent(ref) {
  * Narrow a child agent's own tools to the grant. A child never gets more
  * than its own agent offers; `grant: null` keeps them all. Delegation tools
  * are removed when the child may not delegate further.
+ *
+ * `fixed`: the child runs its own reducer (`run_reducer`), whose tools are
+ * steps of that runtime (apply, verify, ...), not a menu a parent picks from.
+ * A parent's grant is ignored there: narrowing it would block the runtime's
+ * own steps (a grant without `artifact-apply` left Builder unable to apply).
  */
-export function narrowTools(agentTools, grant, { mayDelegate }) {
-  const want = Array.isArray(grant) ? new Set(grant.map(normToolName)) : null;
+export function narrowTools(agentTools, grant, { mayDelegate, fixed = false }) {
+  const want = Array.isArray(grant) && !fixed ? new Set(grant.map(normToolName)) : null;
   const kept = [];
   const refused = [];
   for (const t of agentTools || []) {
