@@ -38,6 +38,34 @@ function stripInternalContext(args) {
  *                 (agent property max_history_messages); defaults to MAX_HISTORY_MESSAGES.
  * @returns {Array} History entries: { role, content, tool_calls?, tool_call_id?, name? }
  */
+/**
+ * Keep the last `max` entries after the leading system entries, as a window that
+ * is still a CONVERSATION:
+ *  - it never starts with tool results whose assistant call fell outside it (an
+ *    orphaned tool message is refused by strict providers);
+ *  - it always holds a user turn. A long run is all assistant and tool messages
+ *    after the person's request, so a plain tail drops the request itself, and
+ *    a model whose chat template needs a user query (Qwen) refuses the whole
+ *    call with an empty 400 (prod, 2026-12-13). The latest user entry before the
+ *    window is put back at its start; it counts against `max`.
+ */
+function windowHistory(history, leadingSystem, max) {
+  const head = history.slice(0, leadingSystem);
+  let start = Math.max(leadingSystem, history.length - max);
+  while (start < history.length && history[start].role === 'tool') start++;
+  let recent = history.slice(start);
+  if (!recent.some((e) => e.role === 'user')) {
+    let u = start - 1;
+    while (u >= leadingSystem && history[u].role !== 'user') u--;
+    if (u >= leadingSystem) {
+      let from = Math.max(start, history.length - (max - 1));
+      while (from < history.length && history[from].role === 'tool') from++;
+      recent = [history[u], ...history.slice(from)];
+    }
+  }
+  return [...head, ...recent];
+}
+
 async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAssistantMsgPath = null, aggregatedToolResults = null, options = {}) {
   const maxHistoryMessages = Number(options?.maxHistoryMessages) > 0
     ? Math.floor(Number(options.maxHistoryMessages))
@@ -308,10 +336,9 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
     leadingSystem++;
   }
   if (history.length - leadingSystem > maxHistoryMessages) {
-    const head = history.slice(0, leadingSystem);
-    const recent = history.slice(history.length - maxHistoryMessages);
-    log.debug('history', 'History built', { total_entries: head.length + recent.length, truncated: true });
-    return [...head, ...recent];
+    const out = windowHistory(history, leadingSystem, maxHistoryMessages);
+    log.debug('history', 'History built', { total_entries: out.length, truncated: true });
+    return out;
   }
 
   log.debug('history', 'History built', { total_entries: history.length, truncated: false });
@@ -320,6 +347,7 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
 
 export {
   MAX_HISTORY_MESSAGES,
+  windowHistory,
   stripInternalContext,
   buildHistoryFromChat,
 };
