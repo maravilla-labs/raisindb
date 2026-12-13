@@ -119,14 +119,15 @@ test('spawn: core gets the typed objective, grants, budgets and the child\'s own
   assert.equal(req.on_exceeded, 'fail');
   assert.equal(req.budgets.on_exceeded, undefined);
   assert.equal(req.reducer.function_path, '/lib/raisin/ai/agent-run-reducer');
-  assert.deepEqual(req.objective.allowed_tools, ['/lib/demo/search', PROJECT_FUNCTION]);
+  // The parent's `tools: ['search']` narrows nothing: the child keeps its agent's tools.
+  assert.deepEqual(req.objective.allowed_tools, ['/lib/demo/search', '/lib/demo/write', PROJECT_FUNCTION]);
   assert.deepEqual(req.objective.allowed_writes, []);
   assert.equal(req.objective.context.mode, 'recent_turns');
   assert.equal(req.objective.context.items[0].text, 'Review the docs and fix typos');
   assert.equal(req.objective.acceptance_checks[0].check.kind, 'outcome_is');
   assert.equal(req.subject.path, child.chat_path);
   assert.equal(req.executor_config.chat_path, child.chat_path);
-  assert.deepEqual(req.input.tools.map((t) => t.name), ['search']);
+  assert.deepEqual(req.input.tools.map((t) => t.name), ['search', 'write']);
   assert.deepEqual(req.input.config.write_scope, []);
   assert.equal(req.input.context.sender_id, 'user-1');
   assert.equal(req.input.context.delegation.parent_run_id, PARENT);
