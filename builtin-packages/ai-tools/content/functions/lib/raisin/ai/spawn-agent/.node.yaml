@@ -5,8 +5,9 @@ properties:
   description: >
     Start a CHILD agent run for one bounded, well-defined piece of work and get
     its run id back at once (it works in the background). Give it a typed
-    objective, only the context it needs, only the tools and write subtrees it
-    needs, what it must produce, and how its result will be checked. Collect the
+    objective, only the context it needs, the subtrees it may write, what it
+    must produce, and how its result will be checked. The child keeps its own
+    agent's tools; you do not choose them. Collect the
     result with wait_for_agents. Run a second child in parallel only for work
     that does not depend on the first (set independent: true). Do not delegate
     work that is naturally sequential or that the next step depends on.
@@ -48,10 +49,6 @@ properties:
       context:
         type: object
         description: "Only the structured facts the child needs"
-      tools:
-        type: array
-        items: { type: string }
-        description: "Tool names the child may use (a subset of its agent's tools). Omit for all of them."
       writes:
         type: array
         description: "Subtrees the child may write. [] = read-only. Omit = unrestricted (its own rights still apply). An agent with its own working roots keeps them as its limit: writes only narrow them."

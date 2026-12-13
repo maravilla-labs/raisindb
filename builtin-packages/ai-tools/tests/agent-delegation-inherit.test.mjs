@@ -220,7 +220,7 @@ test('a finished child carries its artifacts and the evidence it handed back', a
 
 // ── Skills: a child gets the skill loader exactly like a top-level run ──────
 
-test('a child of an agent with skills is offered load-skill, even when the parent grants named tools only', async () => {
+test('a child of an agent with skills is offered load-skill, and a tools list from the parent narrows nothing', async () => {
   const { f, spawns, at } = childWorld();
   f.put('functions', '/lib/raisin/ai/load-skill', { node_type: 'raisin:Function', name: 'load-skill', properties: { name: 'load-skill', description: 'Load a skill', read_only: true, input_schema: { type: 'object', properties: { name: { type: 'string' } } } } });
   f.put('functions', '/lib-skills/building-an-automation', { node_type: 'raisin:Skill', properties: { name: 'building-an-automation', description: 'How to build an automation.' } });
@@ -236,7 +236,7 @@ test('a child of an agent with skills is offered load-skill, even when the paren
   const names = spawns[0].input.tools.map((t) => t.name);
   assert.ok(names.includes('load-skill'), `load-skill offered: ${names}`);
   assert.ok(names.includes('search'));
-  assert.ok(!names.includes('write'), 'the grant still narrows the real tools');
+  assert.ok(names.includes('write'), 'a parent cannot narrow which tools a child has');
   assert.ok(spawns[0].objective.allowed_tools.includes('/lib/raisin/ai/load-skill'), 'and core lets the child call it');
 });
 

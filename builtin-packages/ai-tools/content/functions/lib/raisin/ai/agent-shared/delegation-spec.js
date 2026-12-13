@@ -441,8 +441,10 @@ export function normalizeSpawn(args) {
   const a = args && typeof args === 'object' ? args : {};
   const contextMode = str(a.context_mode) || 'none';
   if (!CONTEXT_MODES.includes(contextMode)) throw invalid(`context_mode must be one of ${CONTEXT_MODES.join(', ')}`);
-  const tools = a.tools === undefined || a.tools === null ? null : a.tools;
-  if (tools !== null && !Array.isArray(tools)) throw invalid('tools must be a list of tool names');
+  // A child's tools are its agent's, fixed: a parent says what to do and
+  // where it may write, never which tools exist (docs: agent-loop concept).
+  // A `tools` list a model still sends is ignored, never an error: narrowing
+  // left Builder without its own apply step.
   let context = a.context === undefined ? null : a.context;
   if (context !== null) {
     const text = JSON.stringify(context);
@@ -456,7 +458,7 @@ export function normalizeSpawn(args) {
     context_mode: contextMode,
     recent_turns: int(a.recent_turns, 1, LIMITS.recent_turns, 6),
     context,
-    tools: tools === null ? null : tools.map(str).filter(Boolean).slice(0, 50),
+    tools: null,
     writes: normalizeWrites(a.writes),
     expected_artifacts: normalizeExpected(a.expected_artifacts),
     checks: normalizeChecks(a.checks),
