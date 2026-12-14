@@ -39,7 +39,7 @@ import {
 } from '../agent-shared/run-transcript.js';
 import { inlineAttachments } from '../agent-shared/message-images.js';
 import { hasImageParts, withoutImageParts } from '../agent-shared/inline-images.js';
-import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateInstructions } from './context.js';
+import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateInstructions, oneSystemMessage } from './context.js';
 import { runModelTurn } from './provider.js';
 import { capThought, showReasoning } from '../agent-shared/thoughts.js';
 import { shortenPriorRunResults, stripRunTags } from './context-prior.js';
@@ -193,7 +193,8 @@ export async function handler(input = {}) {
     const t0 = log.time();
     const maxTokens = Number(agentProps.max_output_tokens) > 0 ? Number(agentProps.max_output_tokens) : undefined;
     const request1 = (messages, { tools, stream }) => raisin.ai.completion({
-      messages,
+      // Every turn and every retry passes here, so the rule is kept in one place.
+      messages: oneSystemMessage(messages),
       model: modelId,
       temperature: agentProps.temperature,
       ...(maxTokens ? { max_tokens: maxTokens } : {}),

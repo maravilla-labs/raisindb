@@ -112,6 +112,39 @@ export async function buildSystemPrompt({ agentProps, request, memoryOwner, skil
  * kept a model re-reading. The message is context only, never written to the
  * transcript. Not after a person's own message: that is what the turn answers.
  */
+/**
+ * ONE SYSTEM MESSAGE, AT THE START. The history builds several on purpose (the
+ * agent's prompt, a compaction summary and checkpoint, the omitted-exchanges
+ * note) and the turn appends more as corrections. OpenAI-style APIs accept
+ * that; Qwen's chat template does not, and refuses the whole request with an
+ * empty 400. Measured 2026-12-14 on Infomaniak: every follow-up run in a chat
+ * that had been compacted failed on its first turn, and "Try again" sent the
+ * same refused request. So the leading system entries are joined into one, and
+ * a system entry later in the conversation is sent as a marked runtime note in
+ * a user message, the shape `restateInstructions` already uses.
+ */
+export function oneSystemMessage(messages) {
+  if (!Array.isArray(messages)) return messages;
+  const text = (m) => (typeof m.content === 'string'
+    ? m.content
+    : Array.isArray(m.content) ? m.content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('') : String(m.content ?? ''));
+  let lead = 0;
+  while (lead < messages.length && messages[lead] && messages[lead].role === 'system') lead++;
+  const out = [];
+  if (lead > 0) {
+    const joined = messages.slice(0, lead).map(text).filter((t) => t.trim()).join('\n\n');
+    out.push(lead === 1 ? messages[0] : { role: 'system', content: joined });
+  }
+  for (const m of messages.slice(lead)) {
+    if (m && m.role === 'system') {
+      out.push({ role: 'user', content: `[Runtime — this is the run, not the person:]\n${text(m)}` });
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
 export function restateInstructions(messages, request) {
   const hints = request && request.context;
   if (!hints || hints.restate_instructions !== true || !request.instructions) return messages;
