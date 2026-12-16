@@ -197,64 +197,24 @@ async fn finalize_is_fenced_by_state_rev_and_runs_once() {
 }
 
 #[tokio::test]
-async fn reducer_artifact_hash_change_pauses_with_reducer_changed() {
+async fn reducer_artifact_hash_change_is_adopted_and_the_run_continues() {
+    // A redeploy replaces the reducer under a live run: the run adopts the new
+    // artifact on its next event instead of pausing for good.
     let h = Harness::manual();
     let run = domain_run(&h, "h1").await;
     let changed = tool_then_complete("h2");
     let d = RunDriver::new(h.svc.clone(), Mode::Domain(changed.clone()), executor(0));
     assert_eq!(
         d.drive(&h.scope, &run, "w").await.unwrap(),
-        DriveOutcome::Exited(RunStatus::Paused)
+        DriveOutcome::Exited(RunStatus::Completed)
     );
     let rec = h.rec(&run).await;
+    let domain = rec.domain.unwrap();
+    assert_eq!(domain.reducer.artifact_hash, "h2");
+    assert_eq!(domain.pending_artifact_hash, None);
     assert!(
-        matches!(&rec.state, RunState::Paused { reason: PauseReason::Reducer { reason }, .. } if reason == "reducer_changed")
-    );
-    assert_eq!(
-        rec.domain
-            .as_ref()
-            .unwrap()
-            .pending_artifact_hash
-            .as_deref(),
-        Some("h2")
-    );
-    assert!(
-        changed.calls().is_empty(),
-        "the changed reducer was never invoked"
-    );
-    let plain = cmd(
-        "r1",
-        ControlKind::Resume {
-            budget_increase: None,
-            accept_reducer_change: false,
-        },
-    );
-    let ack = h
-        .svc
-        .submit_control(&h.scope, &run, plain, None)
-        .await
-        .unwrap();
-    assert!(
-        matches!(ack, raisin_agent_runtime::control::ControlAck::Rejected { ref reason, .. } if reason == "reducer_changed_requires_accept")
-    );
-    let accept = cmd(
-        "r2",
-        ControlKind::Resume {
-            budget_increase: None,
-            accept_reducer_change: true,
-        },
-    );
-    h.svc
-        .submit_control(&h.scope, &run, accept, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        h.rec(&run).await.domain.unwrap().reducer.artifact_hash,
-        "h2"
-    );
-    assert_eq!(
-        d.drive(&h.scope, &run, "w").await.unwrap(),
-        DriveOutcome::Exited(RunStatus::Completed)
+        !changed.calls().is_empty(),
+        "the changed reducer ran after it was adopted"
     );
 }
 

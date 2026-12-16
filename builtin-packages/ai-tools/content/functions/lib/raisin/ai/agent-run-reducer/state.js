@@ -66,6 +66,7 @@ export function initState(input, seq) {
       domain_op: t.domain_op || null,
       mutating: t.mutating !== false,
       replay_safe: t.replay_safe === true,
+      ...(t.core === true ? { core: true } : {}),
       description: typeof t.description === 'string' ? t.description.slice(0, 1000) : undefined,
     }));
   return {
@@ -77,12 +78,18 @@ export function initState(input, seq) {
       requires_approval: cfgIn.requires_approval === true,
       // `agent_decides`: create_plan's own `ask_approval: true` gates that plan.
       approval_optional: cfgIn.approval_optional === true,
+      // One closing turn when the model stops with plan steps still open (default on).
+      close_open_plan: cfgIn.close_open_plan !== false,
       loop_limit: num(cfgIn.loop_limit, DEFAULTS.loop_limit),
       loop_hits_limit: num(cfgIn.loop_hits_limit, DEFAULTS.loop_hits_limit),
+      // Consecutive identical failures of one tool before the person is asked (0 = off).
+      doom_loop_limit: typeof cfgIn.doom_loop_limit === 'number' && cfgIn.doom_loop_limit >= 0 ? Math.floor(cfgIn.doom_loop_limit) : 3,
       no_progress_limit: num(cfgIn.no_progress_limit, DEFAULTS.no_progress_limit),
       checkpoint_every: num(cfgIn.checkpoint_every, DEFAULTS.checkpoint_every),
       max_result_chars: num(cfgIn.max_result_chars, DEFAULTS.max_result_chars),
       model_retry_limit: num(cfgIn.model_retry_limit, DEFAULTS.model_retry_limit),
+      // Most tools sent to the provider in one request; the rest are deferred behind find-tools.
+      ...(Number(cfgIn.max_tools) > 0 ? { max_tools: Math.floor(Number(cfgIn.max_tools)) } : {}),
       instructions: typeof cfgIn.instructions === 'string' ? cfgIn.instructions.slice(0, 4000) : null,
       // A delegated run's write grant (`[{workspace, path}]`); null = unrestricted.
       write_scope: Array.isArray(cfgIn.write_scope) ? cfgIn.write_scope.filter((s) => s && s.workspace && s.path).slice(0, 20) : null,
@@ -92,6 +99,8 @@ export function initState(input, seq) {
     },
     ctx: src.context && typeof src.context === 'object' ? src.context : {},
     tools,
+    // Calls to run before the first model turn (context-preload.js).
+    ...(Array.isArray(src.preload) && src.preload.length ? { preload: src.preload.slice(0, 2) } : {}),
     // Browser tools: the agent's policy + what the page offers THIS turn.
     // Replaced on every user input and by a client result (setClient).
     client: clientState(parsePolicy(src.client_policy), cleanClient(src.client)),
@@ -109,6 +118,7 @@ export function initState(input, seq) {
     },
     turn_stats: { calls: 0, ok: 0, neutral: 0 },
     fingerprints: {},
+    doom: null,
     writes: [],
     children: [],
     steer_pending: false,
@@ -206,7 +216,9 @@ export function recordWrites(state, writes, opId) {
 }
 
 /** A value the model reads back for a tool call, bounded to `max` characters. */
-export function boundedContent(value, max, ref) {
+export function boundedContent(value, max, ref, toolName) {
+  // A skill body is the agent's instructions (capped at 20000 by the tool itself): whole, always.
+  if (toolName && /(^|[_-])load[_-]skill$/.test(String(toolName))) return value === undefined ? null : value;
   let text;
   try {
     text = JSON.stringify(value === undefined ? null : value);

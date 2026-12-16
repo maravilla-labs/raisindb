@@ -32,13 +32,13 @@ const base = (extra = {}) => ({ agentProps: { system_prompt: 'You are a probe.',
 
 test('no skills, no memory, no rules: the agent prompt, byte for byte', async () => {
   installMemory({});
-  assert.equal(await buildSystemPrompt({ ...base(), memoryOwner: OWNER }), 'You are a probe.');
-  assert.equal(await buildSystemPrompt({ ...base(), memoryOwner: null }), 'You are a probe.');
+  assert.equal(await buildSystemPrompt({ ...base(), now: null, memoryOwner: OWNER }), 'You are a probe.');
+  assert.equal(await buildSystemPrompt({ ...base(), now: null, memoryOwner: null }), 'You are a probe.');
 });
 
 test('the run owner\'s memory, then the rules', async () => {
   const reads = installMemory({ [`ai:${memoryPath('probe', 'user-1')}`]: { properties: { content: 'Likes otters.' } } });
-  const got = await buildSystemPrompt({ ...base({ rules: ['End with OVER.'] }), memoryOwner: OWNER });
+  const got = await buildSystemPrompt({ ...base({ rules: ['End with OVER.'] }), now: null, memoryOwner: OWNER });
   assert.equal(got, `You are a probe.${formatMemoryForPrompt('Likes otters.')}\n\n## Rules\n- End with OVER.`);
   assert.deepEqual(reads, ['ai:/agents/probe/memory/user-1']);
 });

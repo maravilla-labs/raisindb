@@ -3,12 +3,12 @@
  */
 
 /** The most reasoning text kept per thought node. */
-export const MAX_THOUGHT_CHARS = 20000;
+export const MAX_THOUGHT_CHARS = 4000;
 
 /** Cap reasoning text for storage, marking the cut. */
-export function capThought(text) {
+export function capThought(text, max = MAX_THOUGHT_CHARS) {
   const t = String(text || '');
-  return t.length > MAX_THOUGHT_CHARS ? `${t.slice(0, MAX_THOUGHT_CHARS)}\n[reasoning truncated]` : t;
+  return t.length > max ? `${t.slice(0, max)}\n[reasoning truncated]` : t;
 }
 
 /**

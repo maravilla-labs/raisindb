@@ -172,7 +172,11 @@ export async function wait(input, fnPath = DELEGATION_FUNCTIONS.wait) {
   const pending = children.filter((c) => !childDone(c));
   const blocked = pending.filter(childBlocked);
   const working = pending.filter((c) => !childBlocked(c));
-  if (!working.length) {
+  // The runtime keeps a parent waiting for a child that asks a person
+  // something (`park`): a parent that ended would stop the child with it, and
+  // the person answers the child in its own thread.
+  const parkOn = input.park === true && !working.length ? pending : working;
+  if (!parkOn.length) {
     const messages = await readMailbox(parent);
     return {
       payload: {
@@ -188,7 +192,7 @@ export async function wait(input, fnPath = DELEGATION_FUNCTIONS.wait) {
       },
     };
   }
-  const next = chosen.find((v) => working.some((c) => c.run_id === v.link.run_id));
+  const next = chosen.find((v) => parkOn.some((c) => c.run_id === v.link.run_id));
   return {
     status: 'waiting',
     resumeKey: `child:${next.link.run_id}`,

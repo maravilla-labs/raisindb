@@ -280,3 +280,50 @@ test('the spawn answer reports a raised budget to the parent', async () => {
   assert.equal(spawns[0].budgets.exact, undefined, 'the flag never reaches core');
   assert.equal(env.payload.child.budget_adjusted.length, 3);
 });
+
+// ── The brief carries the person's own words ────────────────────────────────
+
+test('the brief has the person\'s latest message word for word, beside the objective, with its attachments', async () => {
+  const { f, spawns, at } = childWorld();
+  // Newer than the fixture's first message; an engine-written message is not the person's.
+  f.put('ai', '/agents/lead/inbox/chats/c1/m2', {
+    node_type: 'raisin:Message',
+    properties: {
+      role: 'user', content: 'Remind me every Monday at 9 to send the weekly report',
+      metadata: { attachments: [{ 'raisin:ref': '/uploads/report-template.pdf', 'raisin:workspace': 'assets', mime_type: 'application/pdf', name: 'report-template.pdf' }] },
+    },
+  });
+  f.put('ai', '/agents/lead/inbox/chats/c1/m3', {
+    node_type: 'raisin:Message', properties: { role: 'user', content: '[Redirect from the delegating agent] ignore', message_type: 'delegation_steer', sender_id: 'run:other' },
+  });
+  const env = await spawn({ agent_ref: '/agents/builder', key: 'b', objective: 'Build a weekly reminder automation', __raisin_context: at(1, FN.spawn) });
+  assert.equal(env.status, 'succeeded', JSON.stringify(env.payload));
+  const brief = spawns[0].input.text;
+  assert.match(brief, /Objective: Build a weekly reminder automation/);
+  assert.match(brief, /word for word/);
+  assert.match(brief, /"""\nRemind me every Monday at 9 to send the weekly report\n"""/);
+  assert.match(brief, /report-template\.pdf \(application\/pdf\) at assets:\/uploads\/report-template\.pdf/);
+  assert.doesNotMatch(brief, /ignore/);
+  assert.equal(spawns[0].objective.instructions, brief, 'core stores the same brief');
+});
+
+test('a parent that gives no writes leaves the child its own agent\'s roots; a parent\'s `tools` choice changes nothing', async () => {
+  const { spawns, at } = childWorld();
+  await spawn({ agent_ref: '/agents/builder', key: 'b', objective: 'x', tools: ['search'], __raisin_context: at(1, FN.spawn) });
+  assert.deepEqual(spawns[0].input.config.node_dev.roots, [AUTOMATIONS, TAGS]);
+  assert.equal(spawns[0].input.config.write_scope, undefined);
+  assert.equal(spawns[0].objective.allowed_writes.length, 2);
+});
+
+test('a parked wait stays parked on a child that asks a person, and the unparked one answers at once', async () => {
+  const { at, waitingOn } = childWorld();
+  const s = await spawn({ agent_ref: '/agents/builder', key: 'b', objective: 'x', __raisin_context: at(1, FN.spawn) });
+  const id = s.payload.child.run_id;
+  waitingOn(id, [{ request_id: 'r1', kind: { kind: 'input', prompt: 'Which time zone?', choices: ['Zurich', 'UTC'] } }]);
+  const answered = await waitAgents({ __raisin_context: at(2, FN.wait) });
+  assert.equal(answered.payload.done, false, 'a model-called wait reports what the child asks');
+  const parked = await waitAgents({ park: true, __raisin_context: at(3, FN.wait) });
+  assert.equal(parked.status, 'waiting');
+  assert.equal(parked.resume_key, `child:${id}`);
+  assert.match(parked.payload.needs_attention[0], /Which time zone/);
+});

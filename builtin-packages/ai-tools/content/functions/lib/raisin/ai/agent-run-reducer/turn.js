@@ -11,8 +11,12 @@ import {
 import { applyPlanCall, attributeEvidence, actionLabel } from './plan.js';
 import { dispatchNext, askModel, finishRun, stopOrSummarise, terminal, requestApproval, requestQuestion } from './steps.js';
 import { clientCall, clientQueueEntry, applyClientAnswer, clientSucceeded } from './client.js';
+import { failureMessage, recordToolOutcome } from './doom.js';
+import { isFindTools, findToolsResult, markUsed } from './deferred.js';
 import { pageToolName } from '../agent-shared/client-tools.js';
-import { trackChildren, scopeRefusal, scopeViolations, continueWait, handbackOf } from './children.js';
+import {
+  trackChildren, scopeRefusal, scopeViolations, continueWait, handbackOf, awaitChildren, backgroundResult, MAX_AUTO_WAITS,
+} from './children.js';
 
 function refuse(state, callId, message, extra = {}) {
   state.progress.refused += 1;
@@ -39,8 +43,14 @@ export function onModelTurn(state, ev, run, fx) {
   state.queue = [];
   state.awaiting = null;
   state.last_text = d.message && typeof d.message.text === 'string' ? d.message.text : '';
+  // The closing turn is bookkeeping: its words never replace the answer the model already gave.
+  if (state.closing_answer) state.last_text = state.closing_answer;
   state.last_turn = { op_id: ev.operation_id || null, calls: calls.map((c) => c.call_id).filter(Boolean) };
 
+  // A child still works: this run waits for it instead of ending (ending stops it).
+  if (calls.length === 0 && state.after_turn !== 'summarise' && !state.pending_stop && awaitChildren(state, fx, toolContext(state, run))) {
+    return undefined;
+  }
   if (calls.length === 0 && state.after_turn !== 'summarise' && !state.pending_stop && d.repeats_previous === true) {
     // The model said again, word for word, what it said last. Once per run it is
     // told so and asked again; a second repeat ends the run with its own reason.
@@ -55,8 +65,9 @@ export function onModelTurn(state, ev, run, fx) {
   }
   if (calls.length === 0 && state.after_turn !== 'summarise' && shouldNudge(state)) {
     state.nudges = (state.nudges || 0) + 1;
-    const open = state.plan.tasks.filter((t) => t.status === 'pending' || t.status === 'in_progress').map((t) => `${t.key} "${t.title}"`);
-    state.nudge_pending = `The plan still has open tasks (${open.join(', ')}) and runs in ${state.cfg.execution_mode} mode. Continue with them using your tools, or explain why they cannot be done.`;
+    if (state.last_text && state.last_text.trim()) state.closing_answer = state.last_text;
+    const open = state.plan.tasks.filter((t) => t.status === 'pending' || t.status === 'in_progress').map((t) => `"${t.title}"`);
+    state.nudge_pending = `Your plan still has open steps: ${open.join(', ')}. Mark only the steps you really finished with update-task. Do NOT repeat or replace your answer to the person: reply with at most one short sentence, or nothing.`;
     return askModel(state, fx);
   }
   if (calls.length === 0 || state.after_turn === 'summarise') {
@@ -85,7 +96,12 @@ export function onModelTurn(state, ev, run, fx) {
       refuse(state, id, 'Not run: your question is waiting for the person\'s answer. Ask one question at a time and act after it is answered.');
       continue;
     }
+    if (isFindTools(call.name) && !findTool(state, call.name)) {
+      state.results.push({ call_id: id, synthetic: true, content: findToolsResult(state, call.args) });
+      continue;
+    }
     const tool = findTool(state, call.name);
+    if (tool && tool.kind !== 'domain') markUsed(state, tool.name);
     if (!tool) {
       // A page tool (`page.x`): the agent's client policy and the page's current tools decide.
       const page = clientCall(state, call, (r) => state.results.push(r));
@@ -187,6 +203,22 @@ export function onToolResult(state, ev, run, fx) {
     trackChildren(state, env);
     if (continueWait(state, fx, env, toolContext(state, run))) return undefined;
   }
+  // The runtime's own wait for children (no model call behind it) answered: the
+  // children's results start the next model turn.
+  if (awaiting.auto) {
+    state.awaiting = null;
+    trackChildren(state, env);
+    const notice = env && env.status === 'succeeded' ? backgroundResult(env) : null;
+    if (!notice) {
+      // Nothing to report (the wait failed, or the children are not done): do not wait again.
+      state.auto_waits = MAX_AUTO_WAITS;
+      note(state, 'child_wait_unanswered', 'the runtime wait for child runs ended without a result', 'warning');
+      return finishRun(state, fx, { reason: 'model_finished' });
+    }
+    state.nudge_pending = notice;
+    state.progress.no_progress = 0;
+    return askModel(state, fx);
+  }
   const status = env && env.status ? env.status : 'failed';
   const ok = status === 'succeeded';
   const writes = ok && env && !env.legacy ? recordWrites(state, env.writes, ev.operation_id) : 0;
@@ -201,12 +233,14 @@ export function onToolResult(state, ev, run, fx) {
     state.progress.tool_failed += 1;
   }
   attributeEvidence(state, ev.operation_id, ok, writes, awaiting.label);
+  const toolContent = contentOfEnvelope(env);
   state.results.push({
     call_id: awaiting.call_id || d.call_id,
     synthetic: false,
-    content: boundedContent(contentOfEnvelope(env), state.cfg.max_result_chars, ev.operation_id),
+    content: boundedContent(toolContent, state.cfg.max_result_chars, ev.operation_id, awaiting.name),
   });
   state.awaiting = null;
+  recordToolOutcome(state, awaiting.name, awaiting.args, ok ? failureMessage(toolContent && toolContent.result !== undefined ? toolContent.result : toolContent, 'succeeded') : (failureMessage(toolContent, status) || 'the tool failed'));
   if (violations.length) {
     return finishRun(state, fx, { outcome: 'blocked', reason: 'write_scope_violation', message: violations.join(', ') });
   }
@@ -234,12 +268,18 @@ export function onOperationFailed(state, ev, run, fx) {
     }
     // A refusal of identity or configuration can never pass on retry: it gets
     // its own code so a caller (a flow step) can fail at once.
-    const permanent = d.error_class === 'unauthorized' || d.error_class === 'config';
+    const permanent = d.error_class === 'unauthorized' || d.error_class === 'config' || d.error_class === 'internal';
     return finishRun(state, fx, {
       outcome: 'blocked', reason: 'model_failed',
       code: permanent ? `model_turn_${d.error_class}` : 'model_turn_failed',
       message: typeof d.message === 'string' ? d.message : String(d.error_class || 'provider'),
     });
+  }
+  if (awaiting.auto) {
+    state.awaiting = null;
+    state.auto_waits = MAX_AUTO_WAITS;
+    note(state, 'child_wait_failed', 'the runtime wait for child runs failed', 'warning');
+    return finishRun(state, fx, { reason: 'model_finished' });
   }
   state.progress.tool_failed += 1;
   attributeEvidence(state, ev.operation_id, false, 0);
@@ -253,6 +293,7 @@ export function onOperationFailed(state, ev, run, fx) {
   };
   state.results.push({ call_id: awaiting.call_id || d.call_id, synthetic: false, content: boundedContent(content, state.cfg.max_result_chars, ev.operation_id) });
   state.awaiting = null;
+  recordToolOutcome(state, awaiting.name, awaiting.args, content.error);
   return dispatchNext(state, fx, run);
 }
 
@@ -283,8 +324,8 @@ function afterProjection(state, fx, run, then) {
 /** One nudge per run when an auto-mode plan still has open tasks. */
 function shouldNudge(state) {
   const plan = state.plan;
-  if (!plan || plan.status !== 'active' || (state.nudges || 0) >= 1) return false;
-  if (!['automatic', 'approve_then_auto', 'agent_decides'].includes(state.cfg.execution_mode)) return false;
+  // ONE closing turn per run (`cfg.close_open_plan`, default on); after it the run finishes whatever the plan says.
+  if (!plan || plan.status !== 'active' || (state.nudges || 0) >= 1 || state.cfg.close_open_plan === false) return false;
   // A plan carried from an earlier request is the model's to pick up, not to be nagged about.
   if (plan.carried && !plan.touched) return false;
   return plan.tasks.some((t) => t.status === 'pending' || t.status === 'in_progress');

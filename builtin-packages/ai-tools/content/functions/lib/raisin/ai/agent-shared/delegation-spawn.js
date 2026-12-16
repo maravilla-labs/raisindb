@@ -23,6 +23,7 @@ import { actingUser, runAgent } from './run-caller.js';
 import { AI_WS, requireParentRun, ensureFolders, listChildren, snapshots } from './delegation-core.js';
 import { resolveRunTools } from './run-tools.js';
 import { loadSkillGrant } from './skills.js';
+import { attachmentsOfMessage, ATTACHMENT_WORKSPACE } from './message-images.js';
 import { DEFAULT_RUN_REDUCER, DEFAULT_MODEL_TURN_FUNCTION, PROJECT_FUNCTION } from './run-names.js';
 
 async function childSkills(agentProps) {
@@ -64,6 +65,43 @@ async function recentTurns(workspace, chatPath, n) {
     if (turns.length >= n) break;
   }
   return turns.reverse();
+}
+
+/**
+ * The person's latest message in the delegating conversation, verbatim, with
+ * references to what was attached. Messages the engine wrote itself (a brief,
+ * a parent's message or redirect, a run's own steps) are not the person's.
+ */
+export async function latestPersonRequest(workspace, chatPath) {
+  if (!chatPath) return null;
+  let rows;
+  try {
+    rows = await raisin.sql.query(`
+      SELECT path, properties, created_at FROM '${workspace}'
+      WHERE CHILD_OF($1) AND node_type = 'raisin:Message'
+      ORDER BY created_at DESC LIMIT 30
+    `, [chatPath]);
+  } catch (_) {
+    return null;
+  }
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const p = r.properties || {};
+    if (p.role !== 'user') continue;
+    if (String(p.message_type || '').startsWith('delegation_')) continue;
+    if (String(p.sender_id || '').startsWith('run:')) continue;
+    const body = typeof p.content === 'string' ? p.content
+      : typeof p.body === 'string' ? p.body : (p.body && (p.body.content || p.body.message_text)) || '';
+    const text = String(body || '').trim();
+    const attachments = attachmentsOfMessage(p).map((a) => {
+      const name = a.name || String(a['raisin:ref']).split('/').pop();
+      return a['raisin:workspace'] === ATTACHMENT_WORKSPACE
+        ? `${name} (${a.mime_type || 'unknown type'}) at ${ATTACHMENT_WORKSPACE}:${a['raisin:ref']}`
+        : `${name} (${a.mime_type || 'unknown type'})`;
+    });
+    if (!text && !attachments.length) continue;
+    return { text: text.slice(0, LIMITS.person_request_chars), attachments, path: r.path };
+  }
+  return null;
 }
 
 /**
@@ -234,7 +272,8 @@ export async function spawnChild(input, { functionPath, taskBinding = null } = {
   const slug = agentSlug(childPath);
   const user = actingUser(parent.rec);
   const context = await selectContext(spec, parent);
-  const brief = briefText(spec, { contextBlock: context.text, parentAgent: parentProps.title || parentAgentLoc.path });
+  const personRequest = await latestPersonRequest(parent.workspace, parent.chatPath);
+  const brief = briefText(spec, { contextBlock: context.text, parentAgent: parentProps.title || parentAgentLoc.path, personRequest });
   const chatsRoot = `/agents/${slug}/inbox/chats`;
   const { chatPath, briefPath, chat } = await writeTranscript(chatsRoot, childChatName(parent.runId, key), {
     title: spec.objective.goal.slice(0, 120),

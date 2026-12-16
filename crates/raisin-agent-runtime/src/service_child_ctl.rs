@@ -91,9 +91,12 @@ impl ChildAction {
                 mode: InterruptMode::Pause,
                 ..
             } => ControlKind::Pause,
+            // A parent resuming its child accepts a reducer redeployed since
+            // the child paused (runs paused before the runtime adopted
+            // redeploys on its own).
             Self::Resume => ControlKind::Resume {
                 budget_increase: None,
-                accept_reducer_change: false,
+                accept_reducer_change: true,
             },
         }
     }

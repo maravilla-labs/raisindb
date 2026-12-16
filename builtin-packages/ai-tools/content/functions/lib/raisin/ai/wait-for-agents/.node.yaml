@@ -25,3 +25,4 @@ properties:
     properties:
       agents: { type: array, items: { type: string }, description: "Child keys or run ids. Omit for all children." }
       mode: { type: string, enum: [all, any], default: all }
+      park: { type: boolean, description: "Used by the runtime when it keeps your run waiting for a child that still works: stay waiting even when the child asks a person something." }

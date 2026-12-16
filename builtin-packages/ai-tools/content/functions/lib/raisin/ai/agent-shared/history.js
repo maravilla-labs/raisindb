@@ -9,6 +9,7 @@
 import { log } from './logger.js';
 import { attachmentsOfMessage } from './message-images.js';
 import { rawInlineOf } from './inline-images.js';
+import { capText, isUncappedTool, renderCheckpoint, joinIntoSystem, DEFAULT_RESULT_CAP_CHARS } from './context-limits.js';
 
 const MAX_HISTORY_MESSAGES = 50;
 
@@ -71,7 +72,8 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
     ? Math.floor(Number(options.maxHistoryMessages))
     : MAX_HISTORY_MESSAGES;
 
-  const history = [];
+  const resultCap = Number(options?.resultCapChars) > 0 ? Math.floor(Number(options.resultCapChars)) : DEFAULT_RESULT_CAP_CHARS;
+  let history = [];
 
   if (systemPrompt) {
     history.push({ role: 'system', content: systemPrompt });
@@ -165,6 +167,7 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
     .sort((a, b) =>
       new Date(a.properties?.created_at || a.created_at || 0)
       - new Date(b.properties?.created_at || b.created_at || 0));
+  let checkpointText = '';
   if (compactions.length > 0) {
     const cProps = compactions[compactions.length - 1].properties || {};
     if (cProps.summary && cProps.cutoff_message_path) {
@@ -180,18 +183,13 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
         applied = true;
       }
       if (applied) {
-        history.push({
-          role: 'system',
-          content: `Earlier conversation summary (older messages were compacted):\n${cProps.summary}`,
+        /* ONE system message: some chat templates (Qwen) refuse several.
+         * The checkpoint is joined into the leading one after the walk. */
+        checkpointText = renderCheckpoint({
+          summary: cProps.summary,
+          requests: cProps.person_requests,
+          checkpoint: cProps.checkpoint,
         });
-        /* A run's compaction also stores a STRUCTURED checkpoint: the facts
-         * the runtime held at that point, which no summary can drop. */
-        if (cProps.checkpoint && typeof cProps.checkpoint === 'object') {
-          history.push({
-            role: 'system',
-            content: `Structured checkpoint at compaction (from the runtime):\n${JSON.stringify(cProps.checkpoint).slice(0, 8000)}`,
-          });
-        }
         log.debug('history', 'Applied compaction', {
           cutoff: cProps.cutoff_message_path,
           remaining_messages: directMessages.length,
@@ -270,7 +268,7 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
           });
           toolResultEntries.push({
             role: 'tool',
-            content: JSON.stringify(agg.result || agg.error || ''),
+            content: isUncappedTool(funcName) ? JSON.stringify(agg.result || agg.error || '') : capText(JSON.stringify(agg.result || agg.error || ''), resultCap),
             tool_call_id: callId,
             name: funcName,
             ...(runTag !== null ? { __run_id: String(runTag) } : {}),
@@ -309,7 +307,7 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
           const resProps = resultNode.properties || {};
           toolResultEntries.push({
             role: 'tool',
-            content: JSON.stringify(resProps.result || resProps.error || ''),
+            content: isUncappedTool(funcName) ? JSON.stringify(resProps.result || resProps.error || '') : capText(JSON.stringify(resProps.result || resProps.error || ''), resultCap),
             tool_call_id: callId,
             name: funcName,
             ...(runTag !== null ? { __run_id: String(runTag) } : {}),
@@ -328,6 +326,8 @@ async function buildHistoryFromChat(workspace, chatPath, systemPrompt, currentAs
       history.push(tr);
     }
   }
+
+  if (checkpointText) history = joinIntoSystem(history, checkpointText);
 
   // ── Truncate to keep context window bounded ──
   // Preserve the leading system entries (system prompt + compaction summary).

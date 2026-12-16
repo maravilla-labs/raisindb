@@ -49,6 +49,7 @@ export const LIMITS = Object.freeze({
   recent_turns: 20,
   recent_chars: 1500,
   objective_chars: 4000,
+  person_request_chars: 6000,
   context_chars: 12000,
 });
 
@@ -515,12 +516,22 @@ export function spawnToken(key, opId) {
 }
 
 /** The child's first message: the typed brief it works from. */
-export function briefText(spec, { contextBlock, parentAgent, handbackRules = true } = {}) {
+export function briefText(spec, { contextBlock, parentAgent, handbackRules = true, personRequest = null } = {}) {
   const o = spec.objective;
   const lines = [`You were delegated a bounded task by ${parentAgent || 'another agent'}.`, '', `Objective: ${o.goal}`];
   if (o.deliverable) lines.push(`Deliverable: ${o.deliverable}`);
   if (o.done_when) lines.push(`Done when: ${o.done_when}`);
   if (o.constraints && o.constraints.length) lines.push('Constraints:', ...o.constraints.map((c) => `- ${c}`));
+  // The person's own latest message, word for word. The objective is the
+  // delegating agent's reading of it, and a paraphrase drifts (a condition the
+  // person never gave was built once); the person's words settle any difference.
+  if (personRequest && personRequest.text) {
+    lines.push('', "The person's latest message in the delegating conversation, word for word. It is the request; "
+      + 'where the objective above says something different, these words win:', '"""', personRequest.text, '"""');
+    if (personRequest.attachments && personRequest.attachments.length) {
+      lines.push('Attached to that message:', ...personRequest.attachments.map((a) => `- ${a}`));
+    }
+  }
   if (spec.expected_artifacts.length) {
     lines.push('', 'Expected artifacts:', ...spec.expected_artifacts.map((a) => `- ${a.workspace}:${a.path}${a.kind ? ` (${a.kind})` : ''}${a.description ? ` — ${a.description}` : ''}`));
   }

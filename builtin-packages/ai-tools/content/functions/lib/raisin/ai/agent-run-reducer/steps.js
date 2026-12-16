@@ -7,6 +7,7 @@
 
 import { PROJECT_FUNCTION } from '../agent-shared/run-names.js';
 import { allowedClientTools, pageToolName } from '../agent-shared/client-tools.js';
+import { deferralOf, findToolsOffer } from './deferred.js';
 import { PLAN_SCHEMAS, planCardView, planStats, approvalSubject } from './plan.js';
 
 const OPEN = new Set(['pending', 'in_progress']);
@@ -16,7 +17,9 @@ import { childFacts } from './children.js';
 /** The `tools_offered` of a model turn. Plan tools are domain tools. */
 export function offers(state) {
   if (state.after_turn === 'summarise') return [];
-  const mine = state.tools.map((t) => (t.kind === 'domain'
+  const d = deferralOf(state);
+  const shown = d.active ? state.tools.filter((t) => d.visible.has(t.name)) : state.tools;
+  const mine = shown.map((t) => (t.kind === 'domain'
     ? {
       name: t.name, kind: 'domain', function_path: null,
       description: t.description || `Planning: ${t.domain_op}`,
@@ -28,7 +31,7 @@ export function offers(state) {
       // The model-turn function resolves the real schema from the function node.
       schema: { type: 'object' },
     }));
-  return mine.concat(clientOffers(state));
+  return mine.concat(d.active ? [findToolsOffer()] : [], clientOffers(state));
 }
 
 /**
@@ -53,12 +56,14 @@ export function facts(state) {
     objective: state.objective,
     plan: planCardView(state),
     plan_stats: planStats(state.plan),
+    ...(deferralOf(state).active ? { deferred_tools: deferralOf(state).deferred } : {}),
     progress: state.progress,
     recent_writes: state.writes.slice(-20).map((w) => ({ workspace: w.workspace, path: w.path, action: w.action })),
     pending_steer: state.steer_pending,
     ...(state.client && state.client.policy && state.client.context ? { client_context: state.client.context } : {}),
     diagnostics: state.diagnostics.slice(-5),
     last_turn_op: state.last_turn ? state.last_turn.op_id : null,
+    ...(state.preloaded && state.last_turn && state.last_turn.op_id === 'preload' ? { preloaded: state.preloaded } : {}),
     ...(childFacts(state) ? { children: childFacts(state) } : {}),
   };
 }
@@ -203,7 +208,8 @@ export function dispatchNext(state, fx, run) {
       mutating: next.mutating,
       replay_safe: next.replay_safe,
       interruptible: true,
-      for_call_id: next.call_id,
+      // A preload answers no MODEL call (core R12): it carries no for_call_id.
+      ...(next.preload ? {} : { for_call_id: next.call_id }),
     });
     // The call is kept with the wait, so a wait for child runs can be
     // re-issued for the same call when a hand-back answers it (children.js).
@@ -246,10 +252,11 @@ export function requestApproval(state, fx) {
   return effectId;
 }
 
-const RUNTIME_STOPS = new Set(['no_progress', 'loop_detected', 'page_unanswered', 'repeated_reply', 'model_failed', 'write_scope_violation']);
+const RUNTIME_STOPS = new Set(['no_progress', 'loop_detected', 'doom_loop', 'page_unanswered', 'repeated_reply', 'model_failed', 'write_scope_violation']);
 const STOP_REASON_TEXT = {
   no_progress: 'my last steps did not work',
   loop_detected: 'I kept repeating the same step',
+  doom_loop: 'the same tool kept failing with the same error',
   page_unanswered: 'the page did not answer',
   repeated_reply: 'I could only repeat my last reply',
   model_failed: 'the assistant could not continue',
@@ -280,7 +287,7 @@ export function stopOrSummarise(state, fx, stop) {
 
 /**
  * End the run honestly. The outcome comes from the plan, never from the
- * model's prose: a plan with open tasks is `partial`, a loop or a stall is
+ * model's prose: open plan steps are only reported (`open_tasks`), a loop or a stall is
  * `blocked`. The projection runs first so the transcript shows the result.
  * The status sentence is plain words for the person; the facts it states are
  * also kept as data (`stop_reason`, `tasks_done`, `tasks_open`).
@@ -288,7 +295,8 @@ export function stopOrSummarise(state, fx, stop) {
 export function finishRun(state, fx, { outcome, reason, code, message, summarised } = {}) {
   const s = planStats(state.plan);
   let out = outcome;
-  if (!out) out = !s || s.open === 0 ? 'succeeded' : 'partial';
+  // The plan is the model's informational list: open steps are reported as data (`open_tasks`), never as the outcome.
+  if (!out) out = 'succeeded';
   const plan = state.plan;
   const done = plan ? plan.tasks.filter((t) => t.status === 'completed').map((t) => ({ key: t.key, title: t.title })) : [];
   const open = plan ? plan.tasks.filter((t) => OPEN.has(t.status)).map((t) => ({ key: t.key, title: t.title })) : [];
@@ -311,6 +319,7 @@ export function finishRun(state, fx, { outcome, reason, code, message, summarise
     summarised: summarised === true,
     tasks_done: done,
     tasks_open: open,
+    open_tasks: open.length,
   };
   state.queue = [];
   // Children still working are stopped by the runtime when this run ends.

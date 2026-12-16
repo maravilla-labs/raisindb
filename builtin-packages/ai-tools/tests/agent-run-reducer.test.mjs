@@ -153,17 +153,31 @@ test('completion is REQUESTED by the model and granted only with evidence', asyn
   assert.deepEqual(proj.items.map((i) => i.status), ['completed', 'pending']);
 });
 
-test('a finished run with open tasks is honest: partial, with the reason', async () => {
+test('a finished run with open plan steps is a success: one closing turn, open steps only as data, the answer kept', async () => {
   const s = sim({ text: 'do it', tools: TOOLS, config: { execution_mode: 'manual' } });
   await s.start();
   await s.modelDone('', [{ call_id: 'p', name: 'create_plan', args: { title: 'P', tasks: [{ title: 'one' }] } }]);
   await s.toolDone(ok());
-  await s.modelDone('All done!', [], 'run-1/op/3');
-  await s.toolDone(ok(), 'run-1/op/4');
+  await s.modelDone('All done! Here is the full answer.', [], 'run-1/op/3');
+  assert.equal(s.op().kind, 'request_model_turn', 'one closing turn');
+  assert.match(s.op().instructions, /Do NOT repeat or replace your answer/);
+  await s.modelDone('ok', [], 'run-1/op/4');
+  assert.equal(s.state.last_text, 'All done! Here is the full answer.', 'the closing turn does not replace the answer');
+  await s.toolDone(ok(), 'run-1/op/5');
   const done = s.last.effects[0];
   assert.equal(done.kind, 'complete');
-  assert.equal(done.outcome, 'partial');
-  assert.match(done.summary, /Done: 0 of 1 steps/);
+  assert.equal(done.outcome, 'succeeded');
+  assert.equal(s.state.finish.open_tasks, 1);
+});
+
+test('close_open_plan: false skips the closing turn; the run still succeeds', async () => {
+  const s = sim({ text: 'do it', tools: TOOLS, config: { execution_mode: 'manual', close_open_plan: false } });
+  await s.start();
+  await s.modelDone('', [{ call_id: 'p', name: 'create_plan', args: { title: 'P', tasks: [{ title: 'one' }] } }]);
+  await s.toolDone(ok());
+  await s.modelDone('Done.', [], 'run-1/op/3');
+  await s.toolDone(ok(), 'run-1/op/4');
+  assert.equal(s.last.effects[0].outcome, 'succeeded');
 });
 
 test('an approval-gated plan waits, and approval resumes it with the digest bound', async () => {
@@ -530,7 +544,7 @@ test('a plan carried from an earlier run is labelled, and is not nudged until th
   await fresh.modelDone('stopping', [], nextOp());
   assert.equal(fresh.op().kind, 'request_model_turn', 'once engaged, the open plan is nudged');
   assert.equal(fresh.op().context.restate_instructions, true);
-  assert.match(fresh.op().instructions, /open tasks/);
+  assert.match(fresh.op().instructions, /open steps/);
 });
 
 test('renderFacts says a carried plan may be unrelated', async () => {
@@ -614,7 +628,7 @@ test('an agent_decides plan with open tasks is nudged', async () => {
   await settle(s);
   await s.modelDone('I will wait.', [], nextOp());
   assert.equal(s.op().kind, 'request_model_turn');
-  assert.match(s.op().instructions, /open tasks/);
+  assert.match(s.op().instructions, /open steps/);
 });
 
 test('a runtime stop finishes with an engine summary of the plan; the model text is not required', async () => {

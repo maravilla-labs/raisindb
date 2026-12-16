@@ -159,7 +159,8 @@ test('the budget caps tool results and drops whole exchanges, oldest first', () 
     { role: 'user', content: 'latest question' },
   ];
   const { messages, dropped } = applyBudget(history, { budgetTokens: 1000, maxToolChars: 1000 });
-  assert.equal(messages[0].content, 'sys');
+  assert.ok(messages[0].content.startsWith('sys'));
+  assert.equal(messages.filter((m) => m.role === 'system').length, 1);
   assert.ok(dropped >= 1);
   assert.equal(messages.at(-1).content, 'latest question');
   assert.ok(!messages.some((m, i) => m.role === 'tool' && (i === 0 || messages[i - 1].role === 'system')), 'no orphaned tool result');

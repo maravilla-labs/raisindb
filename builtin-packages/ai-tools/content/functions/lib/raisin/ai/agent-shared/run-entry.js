@@ -13,6 +13,7 @@
  * plan of an earlier run so a plan survives across user turns.
  */
 
+import { resolvePreloads } from './context-preload.js';
 import { log } from './logger.js';
 import { emitConversationEvent } from './streaming.js';
 import { resolveRunTools } from './run-tools.js';
@@ -85,6 +86,11 @@ export function visitorBudgets(base, agentProps, chat) {
     out.max_model_calls = Math.min(out.max_model_calls || calls, Math.floor(calls));
   }
   return out;
+}
+
+function preloadsOf(agentProps, message) {
+  const list = resolvePreloads(agentProps.context_preload, messageText(message));
+  return list.length ? { preload: list } : {};
 }
 
 function messageText(message) {
@@ -179,6 +185,8 @@ export function buildCreateRequest({ workspace, chatPath, chat, message, agentPr
       message_path: message.path,
       tools,
       plan: plan || null,
+      // What the person has open, run as tool calls before the first model turn (context-preload.js).
+      ...(preloadsOf(agentProps, message) ),
       // Browser tools the page offers this turn (+ the agent's policy) and the
       // message's files; see client-tools.js.
       ...clientInputOf(message, agentProps),
@@ -186,6 +194,7 @@ export function buildCreateRequest({ workspace, chatPath, chat, message, agentPr
         execution_mode: mode,
         requires_approval: requiresPlanApproval(mode) && tools.some((t) => t.domain_op === 'plan.create'),
         approval_optional: planApprovalOptional(mode) && tools.some((t) => t.domain_op === 'plan.create'),
+        ...(Number(agentProps.max_tools) > 0 ? { max_tools: Math.floor(Number(agentProps.max_tools)) } : {}),
         ...(agentProps.run_config && typeof agentProps.run_config === 'object' ? agentProps.run_config : {}),
         ...(grant ? { node_dev: grant } : {}),
       },

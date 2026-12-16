@@ -15,23 +15,20 @@
 import { log } from './logger.js';
 import { createCostRecord } from './utils.js';
 import { stripInternalContext } from './history.js';
+import {
+  SUMMARIZE_SYSTEM_PROMPT, keepCountByTokens, personRequests, mergeRequests, CHARS_PER_TOKEN,
+} from './context-limits.js';
 
 const DEFAULT_COMPACT_THRESHOLD = 30;
 /** Max chars of a single message fed into the summarization transcript. */
-const TRANSCRIPT_MESSAGE_CHAR_LIMIT = 1500;
+const TRANSCRIPT_MESSAGE_CHAR_LIMIT = 2500;
 /* A tool line is a REMINDER that the work happened and roughly what came back,
  * not a replay of it. Kept short deliberately: a catalogue search can return
  * hundreds of rows, and the summarizer needs "searched for X, found Y and Z",
  * not the rows. */
 const TOOL_ARGS_CHAR_LIMIT = 300;
 const TOOL_RESULT_CHAR_LIMIT = 600;
-
-const SUMMARIZE_SYSTEM_PROMPT =
-  'You are an AI assistant compacting your own conversation memory. '
-  + 'The user message contains a transcript of the conversation so far. '
-  + 'Summarize it for your own future context: preserve every concrete fact, '
-  + 'name, number, decision, and open question stated by either side, even '
-  + 'ones that seem trivial. Respond with the summary only, no preamble.';
+const TOOL_RESULT_KEEP_CHARS = 8000;
 
 function tokensSinceLatestCompaction(totalTokens, compaction) {
   const total = Math.max(0, Number(totalTokens) || 0);
@@ -140,22 +137,35 @@ async function maybeCompactConversation(workspace, chatPath, agentProps, modelId
     const force = options.force === true;
     if (!force && active.length <= threshold) return existing;
 
-    const keepFloor = Number(agentProps.compact_keep_messages) > 0
-      ? Math.floor(Number(agentProps.compact_keep_messages))
-      : Math.max(2, Math.floor(threshold / 3));
-    const desiredKeep = Math.max(keepFloor, Math.floor(active.length / 3));
-    const keep = force
-      ? Math.min(desiredKeep, Math.max(1, active.length - 1))
-      : desiredKeep;
+    let keep;
+    if (Number(options.keepTokens) > 0) {
+      /* Compacting by FILL: keep the newest messages that fit a token share. */
+      const sizes = active.map((m) => {
+        const own = extractText(m.properties).length;
+        const tools = (toolsByMessage.get(m.path) || [])
+          .reduce((n, t) => n + Math.min(JSON.stringify(t.properties || {}).length, TOOL_RESULT_KEEP_CHARS), 0);
+        return Math.ceil((own + tools) / CHARS_PER_TOKEN);
+      });
+      keep = keepCountByTokens(sizes, Number(options.keepTokens));
+    } else {
+      const keepFloor = Number(agentProps.compact_keep_messages) > 0
+        ? Math.floor(Number(agentProps.compact_keep_messages))
+        : Math.max(2, Math.floor(threshold / 3));
+      const desiredKeep = Math.max(keepFloor, Math.floor(active.length / 3));
+      keep = force
+        ? Math.min(desiredKeep, Math.max(1, active.length - 1))
+        : desiredKeep;
+    }
     const toCompact = active.slice(0, active.length - keep);
     if (toCompact.length === 0) return existing;
 
     // Build a plain-text transcript; chain the previous summary so context
     // survives successive compactions.
-    const lines = ['Conversation transcript to summarize:'];
+    const lines = [];
     if (existing?.properties?.summary) {
-      lines.push(`[summary of even earlier messages] ${existing.properties.summary}`);
+      lines.push(`PREVIOUS CHECKPOINT (update it, do not restart it):\n${existing.properties.summary}`);
     }
+    lines.push('Conversation since then (transcript to fold in):');
     for (const m of toCompact) {
       const role = m.properties?.role || 'user';
       const text = extractText(m.properties);
@@ -228,6 +238,10 @@ async function maybeCompactConversation(workspace, chatPath, agentProps, modelId
         summary_preview: summary.slice(0, 200),
         cutoff_message_path: cutoff.path,
         cutoff_created_at: cutoff.created_at || cutoff.properties?.created_at || null,
+        person_requests: mergeRequests(
+          existing?.properties?.person_requests,
+          personRequests(toCompact, extractText),
+        ),
         token_checkpoint: Number(options.tokenCheckpoint) || 0,
         created_at: new Date().toISOString(),
         ...(options.checkpoint && typeof options.checkpoint === 'object' ? { checkpoint: options.checkpoint, run_id: options.checkpoint.run_id || null } : {}),

@@ -80,14 +80,15 @@ test('children are tracked and shown; a steer interrupts the wait; finishing iss
   assert.equal(answered.content.status, 'interrupted');
   s.open = [];
 
-  // The model finishes while the child still runs: straight to the final
-  // projection; the runtime stops the child when this run ends.
-  await s.model('All done.');
-  const final = s.op();
-  assert.equal(final.tool, PROJECT_FUNCTION);
-  assert.equal(final.args.reason, 'final');
-  await s.tool(env({ reason: 'final' }));
-  assert.ok(s.last.effects.some((e) => e.kind === 'complete'));
+  // The model finishes while the child still runs: the run does NOT end (that
+  // would stop the child); the runtime waits for it itself.
+  await s.model('Builder is on it.');
+  const auto = s.op();
+  assert.equal(auto.kind, 'call_tool');
+  assert.equal(auto.tool, WAIT);
+  assert.equal(auto.args.park, true);
+  assert.equal(auto.for_call_id, undefined, 'no model call stands behind it');
+  assert.ok(!s.last.effects.some((e) => e.kind === 'complete'));
 });
 
 test('a delivered hand-back marks children done, so finishing needs no cascade', async () => {
@@ -188,4 +189,74 @@ test('a read-only delegated run may not call a mutating tool at all', async () =
   await s.start();
   await s.model('', [{ call_id: 'c1', name: 'write_node', args: {} }]);
   assert.match(s.op().tool_results[0].content.error, /read-only/);
+});
+
+// ── The runtime keeps a parent waiting while a child works ─────────────────
+
+async function spawned(s) {
+  await s.start();
+  await s.model('', [{ call_id: 'c1', name: 'spawn_agent', args: { objective: 'x', key: 'b' } }]);
+  await s.tool(env({ child: { run_id: 'run-b', key: 'b', agent_ref: '/agents/studio-builder', status: 'queued' } }));
+}
+
+test('the model ends its turn while a child works: the runtime waits, and the child\'s answer starts the next turn', async () => {
+  const s = sim({ text: 'build it', tools: TOOLS });
+  await spawned(s);
+  await s.model('I handed this to Builder.');
+  assert.equal(s.op().tool, WAIT);
+  // Core parks the wait; the child's hand-back resolves it and the wait is asked again.
+  await s.tool(handback('run-b'));
+  assert.equal(s.op().tool, WAIT, 'asked again so that it answers for every child');
+  assert.equal(s.op().for_call_id, undefined);
+  await s.tool(env({
+    done: true, mode: 'all',
+    children: [{ run_id: 'run-b', key: 'b', agent_ref: '/agents/studio-builder', status: 'completed', outcome: 'succeeded', handed_back: true, summary: 'Built the Monday reminder and switched it on.', artifacts: [{ locator: { workspace: 'automations', path: '/reminders/monday' } }] }],
+  }));
+  const turn = s.op();
+  assert.equal(turn.kind, 'request_model_turn');
+  assert.match(turn.instructions, /<background-result agent="\/agents\/studio-builder" key="b" status="completed" outcome="succeeded">/);
+  assert.match(turn.instructions, /Built the Monday reminder/);
+  assert.match(turn.instructions, /automations:\/reminders\/monday/);
+  assert.equal(turn.tool_results.length, 0, 'no tool call of the model is answered');
+  // The model reports; nothing is live any more, so the run ends.
+  await s.model('Your reminder is set.');
+  assert.equal(s.op().tool, PROJECT_FUNCTION);
+});
+
+test('a failed child is reported with its reason, and the parent does not wait twice for the same child', async () => {
+  const s = sim({ text: 'build it', tools: TOOLS });
+  await spawned(s);
+  await s.model('Working on it.');
+  await s.tool(handback('run-b', 'failed', 'failed'));
+  await s.tool(env({ done: true, children: [{ run_id: 'run-b', key: 'b', status: 'failed', outcome: 'failed', failure_code: 'model_turn_failed', handed_back: true }] }));
+  const turn = s.op();
+  assert.match(turn.instructions, /status="failed" outcome="failed" reason="model_turn_failed"/);
+  await s.model('It failed.');
+  assert.equal(s.op().tool, PROJECT_FUNCTION);
+});
+
+test('a person\'s message interrupts the runtime wait; the wait is not a model call and leaves no result behind', async () => {
+  const s = sim({ text: 'build it', tools: TOOLS });
+  await spawned(s);
+  await s.model('Working on it.');
+  const waitEff = s.op();
+  s.open = [{ request_id: 'run-1/req/1', kind: 'external', effect_id: waitEff.effect_id }];
+  await s.send('user_input', { input: { text: 'how far is it?' } });
+  assert.ok(s.last.effects.some((e) => e.kind === 'withdraw_request'));
+  const turn = s.op();
+  assert.equal(turn.kind, 'request_model_turn');
+  assert.equal(turn.tool_results.length, 0);
+  s.open = [];
+  // It answers and finishes again: the child still works, so the run waits again.
+  await s.model('Still working.');
+  assert.equal(s.op().tool, WAIT);
+});
+
+test('the runtime wait is bounded: a wait that keeps answering without a child result ends the run', async () => {
+  const s = sim({ text: 'build it', tools: TOOLS });
+  await spawned(s);
+  await s.model('Working on it.');
+  await s.tool(env({ done: false, children: [{ run_id: 'run-b', key: 'b', status: 'running' }] }));
+  assert.equal(s.op().tool, PROJECT_FUNCTION, 'no result to report: the run ends instead of waiting forever');
+  assert.equal(s.state.auto_waits, 8);
 });

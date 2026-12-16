@@ -194,6 +194,8 @@ fn sentence_for(class: &str) -> &'static str {
         "upstream" => "The AI service returned an error.",
         "unauthorized" => "This operation is not permitted.",
         "config" => "The agent is not configured correctly.",
+        "internal" => "The agent's own code failed.",
+        "request" => "The request to the AI service was not valid.",
         "tool_error" => "A tool failed.",
         "budget" | "budget_exceeded" => "The run reached its budget.",
         _ => "The operation failed.",

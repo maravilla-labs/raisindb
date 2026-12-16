@@ -19,10 +19,12 @@
  */
 
 import { REDUCER_CONTRACT } from '../agent-shared/run-names.js';
+import { queuePreloads } from './preload.js';
 import { Effects, initState, runInput, note, setClient } from './state.js';
 import { adoptPlan, answerText, closedCarried, projection } from './plan.js';
 import { onModelTurn, onToolResult, onOperationFailed } from './turn.js';
 import { askModel, dispatchNext, stopOrSummarise, terminal } from './steps.js';
+import { doomWantsStop, resetDoom } from './doom.js';
 import { interruptWait } from './children.js';
 import { closeClientCall, interruptClientCall } from './client.js';
 
@@ -84,7 +86,8 @@ export function reduce(req) {
   switch (ev.kind) {
     case 'run_started':
       // A carried plan's stale card is closed first (one operation per response).
-      if (state.closed_plans.length) dispatchNext(state, fx, run);
+      queuePreloads(state);
+      if (state.closed_plans.length || state.queue.length) dispatchNext(state, fx, run);
       else askModel(state, fx);
       break;
     case 'model_turn_completed':
@@ -160,6 +163,7 @@ function onUserInput(state, ev, run, fx) {
   // A new message is new direction: the loop and expiry counts start over.
   state.progress.loop_hits = 0;
   state.expiry_streak = 0;
+  state.auto_waits = 0;
   state.loop_notice = null;
   // Input that is not a transcript message (a steer sent straight to the
   // runtime) reaches the model through the next turn's instructions. A parent
@@ -187,7 +191,11 @@ function onUserInput(state, ev, run, fx) {
     state.plan.approval = null;
     state.plan_dirty = true;
   }
-  if (state.question) {
+  if (state.question && state.question.doom) {
+    // The person wrote instead of answering the doom-loop question: that is "continue", with their message as direction.
+    resetDoom(state);
+    state.question = null;
+  } else if (state.question) {
     state.results.push({
       call_id: state.question.call_id,
       synthetic: true,
@@ -238,6 +246,17 @@ function onRequestResolved(state, ev, run, fx) {
   } else if (state.question && (d.kind === 'input' || d.decision)) {
     const q = state.question;
     state.question = null;
+    if (q.doom) {
+      // The doom-loop question has no model call behind it: no result to answer.
+      state.awaiting = null;
+      if (d.kind !== 'input' || doomWantsStop(d.value)) {
+        state.doom = null;
+        return stopOrSummarise(state, fx, { outcome: 'blocked', reason: 'doom_loop' });
+      }
+      resetDoom(state);
+      note(state, 'input_received', 'the person chose to continue after repeated failures');
+      return dispatchNext(state, fx, run);
+    }
     if (d.kind === 'input') {
       const answer = answerText(d.value);
       state.results.push({

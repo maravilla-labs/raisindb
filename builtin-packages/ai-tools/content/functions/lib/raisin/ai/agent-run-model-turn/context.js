@@ -16,9 +16,11 @@ import { getPlanningSystemPromptAddition } from '../agent-shared/utils.js';
 import { loadUserMemory, formatMemoryForPrompt } from '../agent-shared/memory.js';
 import { composeInstructionTail, appendTail } from '../agent-shared/skills.js';
 import { UNTRUSTED_NOTICE } from '../agent-shared/client-tools.js';
+import { todayLine, resolveTimeZone } from '../agent-shared/clock.js';
+import { capText, isUncappedTool, contextWindow, fillLimit, DEFAULT_RESULT_CAP_CHARS } from '../agent-shared/context-limits.js';
 
 export const DEFAULT_CONTEXT_TOKENS = 48000;
-export const DEFAULT_TOOL_RESULT_CHARS = 12000;
+export const DEFAULT_TOOL_RESULT_CHARS = DEFAULT_RESULT_CAP_CHARS;
 const CHARS_PER_TOKEN = 4;
 
 /** A rough, provider-neutral token estimate. */
@@ -37,7 +39,16 @@ export function contextBudget(agentProps) {
   if (explicit > 0) return Math.floor(explicit);
   const conv = Number(agentProps.max_conversation_tokens);
   if (conv > 0) return Math.max(8000, Math.floor(conv * 0.6));
-  return DEFAULT_CONTEXT_TOKENS;
+  // No explicit budget: the model's window, minus a margin. Compaction (at
+  // `fillLimit`) normally keeps the context well below this; dropping units is
+  // the last resort.
+  return Math.max(DEFAULT_CONTEXT_TOKENS, Math.floor(contextWindow(agentProps) * 0.95));
+}
+
+/** The estimate past which the context is compacted before the next request. */
+export function compactionLimit(agentProps) {
+  const explicit = Number(agentProps.max_context_tokens) > 0 || Number(agentProps.max_conversation_tokens) > 0;
+  return explicit ? Math.floor(contextBudget(agentProps) * 0.8) : fillLimit(agentProps);
 }
 
 /** The run's facts as a system block. Structured, so correctness never rests on a summary. */
@@ -52,6 +63,9 @@ export function renderFacts(facts) {
       const flag = t.completion_requested && t.status !== 'completed' ? ' — completion requested, NOT granted (no evidence)' : '';
       lines.push(`- ${t.key} [${t.status}] ${t.title}${flag}`);
     }
+  }
+  if (Array.isArray(facts.deferred_tools) && facts.deferred_tools.length) {
+    lines.push(`Further tools exist but are not loaded (names only): ${facts.deferred_tools.join(', ')}. Call find-tools with what you need to load them, then use them.`);
   }
   const p = facts.progress;
   if (p) {
@@ -73,7 +87,7 @@ export function renderFacts(facts) {
 }
 
 /** The system prompt of a run's model turn. */
-export async function buildSystemPrompt({ agentProps, request, memoryOwner, skills, definitions }) {
+export async function buildSystemPrompt({ agentProps, request, memoryOwner, skills, definitions, now, timeZone }) {
   let prompt = agentProps.system_prompt || '';
   const offeredNames = new Set(definitions.map((d) => d.function.name.replace(/-/g, '_')));
   if (offeredNames.has('create_plan') || offeredNames.has('update_task')) {
@@ -97,6 +111,8 @@ export async function buildSystemPrompt({ agentProps, request, memoryOwner, skil
   if (request.output_schema) {
     prompt += `\n\nWhen you answer without a tool call, answer with ONE JSON value matching this schema:\n${JSON.stringify(request.output_schema)}`;
   }
+  // LAST, so everything before it stays a stable cacheable prefix; computed per turn.
+  if (now !== null) prompt += `\n\n${todayLine(now === undefined ? new Date() : now, resolveTimeZone(timeZone, agentProps.timezone, agentProps.default_timezone))}`;
   return prompt;
 }
 
@@ -158,10 +174,8 @@ export function restateInstructions(messages, request) {
 
 function capToolContent(entry, maxChars) {
   if (entry.role !== 'tool' || typeof entry.content !== 'string' || entry.content.length <= maxChars) return entry;
-  return {
-    ...entry,
-    content: `${entry.content.slice(0, maxChars)}\n[truncated: ${entry.content.length} characters, first ${maxChars} shown]`,
-  };
+  if (isUncappedTool(entry.name)) return entry; // a skill is the agent's instructions, never cut
+  return { ...entry, content: capText(entry.content, maxChars) };
 }
 
 /** Group history after the leading system entries into droppable units. */
@@ -193,10 +207,10 @@ export function applyBudget(history, { budgetTokens, maxToolChars = DEFAULT_TOOL
   while (body.length > 1 && body[0][0].role === 'tool') body = body.slice(1);
   const messages = head.concat(...body);
   if (dropped > 0) {
-    messages.splice(lead, 0, {
-      role: 'system',
-      content: `[${dropped} older exchange(s) omitted to fit the context budget; the run state above is authoritative.]`,
-    });
+    const note = `[${dropped} older exchange(s) omitted to fit the context budget; the run state above is authoritative.]`;
+    // ONE system message: some chat templates refuse several.
+    if (lead > 0 && typeof messages[0].content === 'string') messages[0] = { ...messages[0], content: `${messages[0].content}\n\n${note}` };
+    else messages.unshift({ role: 'system', content: note });
   }
   return { messages, dropped, tokens: estimateTokens(messages) };
 }

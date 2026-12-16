@@ -37,6 +37,7 @@ export function runToolOf(name, ref) {
     kind: 'function',
     function_path: path,
     mutating,
+    ...(ref.core === true || ref.always_on === true ? { core: true } : {}),
     replay_safe: !mutating || ref.idempotent === true || REPLAY_SAFE_TOOL_PATHS.includes(path),
     ...(ref.description ? { description: String(ref.description).slice(0, DESCRIPTION_CHARS) } : {}),
   };

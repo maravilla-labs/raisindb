@@ -185,11 +185,16 @@ impl AgentRunService {
                 lifecycle::apply_reducer_pause(&rec, "reducer_unavailable", now)?
             }
             Err(ReducerCallError::Changed { actual_hash }) => {
-                let mut t = lifecycle::apply_reducer_pause(&rec, "reducer_changed", now)?;
-                if let Some(d) = t.record.domain.as_mut() {
-                    d.pending_artifact_hash = Some(actual_hash);
+                // A redeploy replaced the reducer under a live run. The run's
+                // state is persisted and the reducer is pure, so the run
+                // adopts the new artifact and carries on: parking it here left
+                // a child paused for good, and its parent waiting on it.
+                let mut tx = Tx::new(&rec, now);
+                if let Some(d) = tx.rec.domain.as_mut() {
+                    d.reducer.artifact_hash = actual_hash;
+                    d.pending_artifact_hash = None;
                 }
-                t
+                tx.finish()
             }
             Err(ReducerCallError::Refused { code, .. }) => {
                 fail_transition(&rec, &format!("reducer_refused:{code}"), now)?

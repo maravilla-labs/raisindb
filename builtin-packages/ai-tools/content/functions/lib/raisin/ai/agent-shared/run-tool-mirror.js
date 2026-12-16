@@ -106,6 +106,7 @@ export function resultSummary(content) {
  * summary only then (`includeResult`). Without it: name, arguments, status.
  */
 export function toolCallData(call, tr, runId, { includeResult = false } = {}) {
+  const dur = Number(tr && tr.duration_ms);
   const content = tr.content;
   return {
     tool_call_id: tr.call_id,
@@ -115,6 +116,7 @@ export function toolCallData(call, tr, runId, { includeResult = false } = {}) {
     status: mirrorStatus(content),
     ...(includeResult ? { result_summary: resultSummary(content) } : {}),
     run_id: runId,
+    ...(Number.isFinite(dur) && tr.duration_ms !== null && dur >= 0 ? { duration_ms: Math.round(dur) } : {}),
   };
 }
 

@@ -25,6 +25,7 @@
  */
 
 import { log, setContext } from '../agent-shared/logger.js';
+import { classifyTurnFailure } from './failure-class.js';
 import { buildHistoryFromChat } from '../agent-shared/history.js';
 import { lastAssistantText, repeatsReply } from '../agent-shared/repeat-reply.js';
 import { maybeCompactConversation } from '../agent-shared/compaction.js';
@@ -39,9 +40,12 @@ import {
 } from '../agent-shared/run-transcript.js';
 import { inlineAttachments } from '../agent-shared/message-images.js';
 import { hasImageParts, withoutImageParts } from '../agent-shared/inline-images.js';
-import { buildSystemPrompt, applyBudget, contextBudget, estimateTokens, restateInstructions, oneSystemMessage } from './context.js';
+import { resolveRunTimeZone } from '../agent-shared/clock.js';
+import { buildSystemPrompt, applyBudget, contextBudget, compactionLimit, estimateTokens, restateInstructions, oneSystemMessage } from './context.js';
+import { resultCapChars, jsonTokens, explicitMessageThreshold, isContextLengthError } from '../agent-shared/context-limits.js';
 import { runModelTurn } from './provider.js';
 import { capThought, showReasoning } from '../agent-shared/thoughts.js';
+import { mirrorTurnNarration } from '../agent-shared/run-turn-mirror.js';
 import { shortenPriorRunResults, stripRunTags } from './context-prior.js';
 import { shortenOlderResults } from './context-older.js';
 
@@ -88,42 +92,68 @@ function checkpointOf(input, facts) {
   };
 }
 
-async function buildContext(ctx, agentProps, modelId, request, systemPrompt, excluded) {
-  const priorChars = Number(agentProps.prior_run_tool_result_chars) > 0 ? Math.floor(Number(agentProps.prior_run_tool_result_chars)) : 0;
-  const opts = { maxHistoryMessages: agentProps.max_history_messages, excludeMessagePaths: excluded, withAttachments: true, ...(priorChars ? { tagRuns: true } : {}) };
-  let history = await buildHistoryFromChat(ctx.workspace, ctx.chatPath, systemPrompt, null, null, opts);
-  const budget = contextBudget(agentProps);
-  if (estimateTokens(history) > budget * 0.8) {
-    const facts = request.context && request.context.facts;
-    const compacted = await maybeCompactConversation(ctx.workspace, ctx.chatPath, agentProps, modelId, {
-      force: true,
-      always: true,
-      nodeName: compactionName(ctx.runId, ctx.operationId),
-      checkpoint: checkpointOf({ run_id: ctx.runId, operation_id: ctx.operationId }, facts),
-    });
-    if (compacted) {
-      history = await buildHistoryFromChat(ctx.workspace, ctx.chatPath, systemPrompt, null, null, opts);
-    }
-  }
-  // Opt-in: shorten earlier runs' tool results before the budget math.
+/** Shorten what the model no longer needs whole, then fit the budget. */
+function shape(history, agentProps, priorChars, runId, { budget, emergency }) {
   let shortened = 0;
   if (priorChars) {
-    const r = shortenPriorRunResults(history, ctx.runId, priorChars);
+    const r = shortenPriorRunResults(history, runId, priorChars);
     history = r.history;
     shortened = r.shortened;
   }
   // Older results of every run, the current one included, keep only their head.
-  const older = shortenOlderResults(history, agentProps);
-  history = older.history;
-  const out = applyBudget(history, {
+  const older = shortenOlderResults(history, emergency
+    ? { ...agentProps, recent_tool_results: 2, older_tool_result_chars: 300 }
+    : agentProps);
+  const explicitCap = Number(agentProps.max_tool_result_chars) > 0 ? Number(agentProps.max_tool_result_chars) : undefined;
+  const out = applyBudget(older.history, {
     budgetTokens: budget,
-    maxToolChars: Number(agentProps.max_tool_result_chars) > 0 ? Number(agentProps.max_tool_result_chars) : undefined,
+    maxToolChars: emergency ? Math.min(explicitCap || resultCapChars(agentProps), 8000) : (explicitCap || resultCapChars(agentProps)),
   });
+  return { out, shortened, olderShortened: older.shortened };
+}
+
+async function buildContext(ctx, agentProps, modelId, request, systemPrompt, excluded, definitions, { emergency = false } = {}) {
+  const priorChars = Number(agentProps.prior_run_tool_result_chars) > 0 ? Math.floor(Number(agentProps.prior_run_tool_result_chars)) : 0;
+  // Windowing by message count applies only when the agent sets it; otherwise
+  // the context-fill compaction below is what bounds the history.
+  const explicitWindow = Number(agentProps.max_history_messages) > 0;
+  const opts = {
+    maxHistoryMessages: explicitWindow ? agentProps.max_history_messages : 1000,
+    resultCapChars: resultCapChars(agentProps),
+    excludeMessagePaths: excluded,
+    withAttachments: true,
+    ...(priorChars ? { tagRuns: true } : {}),
+  };
+  const load = () => buildHistoryFromChat(ctx.workspace, ctx.chatPath, systemPrompt, null, null, opts);
+  const budget = Math.floor(contextBudget(agentProps) * (emergency ? 0.6 : 1));
+  const limit = compactionLimit(agentProps);
+  const toolTokens = jsonTokens(definitions);
+  const messageThreshold = explicitMessageThreshold(agentProps);
+  let history = await load();
+  let r = shape(history, agentProps, priorChars, ctx.runId, { budget, emergency });
+  // The request, as it would go out, against the fill limit (or the message
+  // count the agent set explicitly: the old trigger, kept as a fallback).
+  const turns = history.filter((e) => e.role === 'user' || e.role === 'assistant').length;
+  if (emergency || r.out.tokens + toolTokens > limit || (messageThreshold && turns > messageThreshold)) {
+    const facts = request.context && request.context.facts;
+    const compacted = await maybeCompactConversation(ctx.workspace, ctx.chatPath, agentProps, modelId, {
+      force: true,
+      always: true,
+      keepTokens: Math.floor(limit * 0.25),
+      nodeName: compactionName(ctx.runId, emergency ? `${ctx.operationId}-retry` : ctx.operationId),
+      checkpoint: checkpointOf({ run_id: ctx.runId, operation_id: ctx.operationId }, facts),
+    });
+    if (compacted) {
+      history = await load();
+      r = shape(history, agentProps, priorChars, ctx.runId, { budget, emergency });
+    }
+  }
+  const out = r.out;
   if (priorChars) {
     out.messages = stripRunTags(out.messages);
-    out.prior_shortened = shortened;
+    out.prior_shortened = r.shortened;
   }
-  out.older_shortened = older.shortened;
+  out.older_shortened = r.olderShortened;
   return out;
 }
 
@@ -153,7 +183,18 @@ export async function handler(input = {}) {
 
     // 2. Transcript: the previous turn's answers, and consumed steers.
     const facts = request.context && request.context.facts;
-    const prev = await findPreviousTurn(ctx.workspace, ctx.chatPath, ctx.runId, facts && facts.last_turn_op);
+    let prev = await findPreviousTurn(ctx.workspace, ctx.chatPath, ctx.runId, facts && facts.last_turn_op);
+    // Context preload: the calls the runtime ran before the first turn are written as an assistant
+    // tool-call message, so the model and the person's steps see them as ordinary calls.
+    if (!prev && facts && Array.isArray(facts.preloaded) && facts.preloaded.length) {
+      prev = await writeAssistantTurn(ctx, turnMessageName(ctx.runId, 'preload'), {
+        message: { text: '' }, tool_calls: facts.preloaded, finish_reason: 'tool_calls', usage: { input_tokens: 0, output_tokens: 0 }, model: null,
+      }, {
+        senderId: outboxCtx ? outboxCtx.agentUserId : 'ai-assistant',
+        senderName: outboxCtx ? outboxCtx.agentDisplayName : 'AI Assistant',
+        streamResults: agentProps.stream_tool_results === true,
+      });
+    }
     await writeToolResults(ctx, prev, request.tool_results, {
       streamResults: agentProps.stream_tool_results === true,
       outbox: outboxCtx,
@@ -173,17 +214,21 @@ export async function handler(input = {}) {
       ? { ...agentProps, skills: [...(Array.isArray(agentProps.skills) ? agentProps.skills : []), ...extra] }
       : agentProps);
     const memoryOwner = rec ? memoryOwnerOf(rec) : null;
-    const systemPrompt = await buildSystemPrompt({ agentProps, request, memoryOwner, skills, definitions });
-    const context = await buildContext(ctx, agentProps, modelId, request, systemPrompt, excluded);
-    // The latest user message's attachments become asset references (the
-    // markers the history entries carry are removed either way); nothing is
-    // read. With `attachments.vision` on, the image bytes the person's own
-    // client sent inline also become image parts, for this message only.
+    const systemPrompt = await buildSystemPrompt({ agentProps, request, memoryOwner, skills, definitions, timeZone: await resolveRunTimeZone(typeof raisin !== 'undefined' ? raisin : null, ctx.runId) });
+    const prepare = async (opts) => {
+      const c = await buildContext(ctx, agentProps, modelId, request, systemPrompt, excluded, definitions, opts);
+      // The latest user message's attachments become asset references (the
+      // markers the history entries carry are removed either way); nothing is
+      // read. With `attachments.vision` on, the image bytes the person's own
+      // client sent inline also become image parts, for this message only.
+      c.messages = await inlineAttachments(c.messages, {
+        vision: !!(agentProps.attachments && agentProps.attachments.vision === true),
+        report: imageReport,
+      });
+      return c;
+    };
     const imageReport = {};
-    context.messages = await inlineAttachments(context.messages, {
-      vision: !!(agentProps.attachments && agentProps.attachments.vision === true),
-      report: imageReport,
-    });
+    let context = await prepare();
     if (imageReport.dropped && imageReport.dropped.length) {
       log.warn('model-turn', 'Dropped inline images', { dropped: imageReport.dropped });
     }
@@ -207,19 +252,35 @@ export async function handler(input = {}) {
     });
     // A model that cannot read images must not end the turn: the same request
     // goes out once more with the images replaced by a note.
-    const complete = async (messages, opts) => {
+    let baseMessages = restateInstructions(context.messages, request);
+    let compactedOnError = false;
+    // A provider "context too long" answer: compact (harder) and retry ONCE.
+    const sendOnce = async (messages, opts) => {
       try {
         return await request1(messages, opts);
+      } catch (err) {
+        if (compactedOnError || !isContextLengthError(err)) throw err;
+        compactedOnError = true;
+        log.warn('model-turn', 'Provider refused the context as too long; compacting and retrying once', { error: String((err && err.message) || err).slice(0, 300) });
+        const extras = messages.slice(baseMessages.length);
+        context = await prepare({ emergency: true });
+        baseMessages = restateInstructions(context.messages, request);
+        return request1(baseMessages.concat(extras), opts);
+      }
+    };
+    const complete = async (messages, opts) => {
+      try {
+        return await sendOnce(messages, opts);
       } catch (err) {
         if (!hasImageParts(messages)) throw err;
         log.warn('model-turn', 'Provider refused image parts; retrying without them', { error: String((err && err.message) || err) });
         imageReport.refused = true;
-        return request1(withoutImageParts(messages), opts);
+        return sendOnce(withoutImageParts(messages), opts);
       }
     };
     const turn = await runModelTurn({
       complete,
-      messages: restateInstructions(context.messages, request),
+      messages: baseMessages,
       tools: definitions,
       operationId: ctx.operationId,
       outputSchema: request.output_schema || null,
@@ -253,6 +314,8 @@ export async function handler(input = {}) {
       senderName: outboxCtx ? outboxCtx.agentDisplayName : 'AI Assistant',
       streamResults: agentProps.stream_tool_results === true,
     });
+    // The person's copy: reasoning, then the interim words beside the tool calls (before the steps).
+    await mirrorTurnNarration(ctx, outboxCtx, output, reasoningShown ? turn.thinking : []);
     if (node && node.path) {
       await createCostRecord(ctx.workspace, ctx.chatPath, node.path, {
         model: turn.model, usage: { input_tokens: turn.usage.input_tokens, output_tokens: turn.usage.output_tokens },
@@ -274,9 +337,10 @@ export async function handler(input = {}) {
     return output;
   } catch (err) {
     const message = String((err && err.message) || err || 'model turn failed');
-    log.error('model-turn', 'Model turn failed', { error: message, class: err && err.error_class });
+    const errorClass = classifyTurnFailure(err);
+    log.error('model-turn', 'Model turn failed', { error: message, class: errorClass, stack: err && err.stack ? String(err.stack).slice(0, 600) : undefined });
     return {
-      error_class: (err && err.error_class) || 'provider',
+      error_class: errorClass,
       message,
       retryable: err && typeof err.retryable === 'boolean' ? err.retryable : false,
     };

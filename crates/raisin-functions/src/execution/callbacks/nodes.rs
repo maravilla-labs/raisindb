@@ -816,10 +816,7 @@ fn generate_update_archetype(
 /// A local twin of `sql_generator`'s private `escape_identifier`; it exists only
 /// because that one is not visible here. Keep the two in step.
 fn escape_workspace_identifier(name: &str) -> String {
-    if name
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-    {
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         name.to_string()
     } else {
         format!("\"{}\"", name.replace('"', "\"\""))

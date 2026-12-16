@@ -5,10 +5,14 @@ properties:
   description: >
     Start a CHILD agent run for one bounded, well-defined piece of work and get
     its run id back at once (it works in the background). Give it a typed
-    objective, only the context it needs, the subtrees it may write, what it
-    must produce, and how its result will be checked. The child keeps its own
-    agent's tools; you do not choose them. Collect the
-    result with wait_for_agents. Run a second child in parallel only for work
+    objective, only the context it needs, what it must produce, and how its
+    result will be checked. The person's latest message is added to the child's
+    brief word for word, so write the objective as your reading of it, never
+    instead of it. The child keeps its own agent's tools and its own write
+    grant; you do not choose them (leave writes out unless you must narrow
+    where it may write). Its final answer comes back to you by itself: through
+    wait_for_agents when you call it, and otherwise your run stays waiting for
+    the child and continues with its answer. Run a second child in parallel only for work
     that does not depend on the first (set independent: true). Do not delegate
     work that is naturally sequential or that the next step depends on.
   execution_mode: inline
@@ -51,7 +55,7 @@ properties:
         description: "Only the structured facts the child needs"
       writes:
         type: array
-        description: "Subtrees the child may write. [] = read-only. Omit = unrestricted (its own rights still apply). An agent with its own working roots keeps them as its limit: writes only narrow them."
+        description: "Subtrees the child may write. [] = read-only. Usually omit it: the child keeps its own agent's working roots, and writes can only narrow them, never widen them."
         items:
           type: object
           required: [workspace, path]

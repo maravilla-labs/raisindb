@@ -450,11 +450,8 @@ pub fn generate_rollback() -> SqlStatement {
 /// Escape a SQL identifier (table/workspace name) to prevent injection
 fn escape_identifier(name: &str) -> String {
     // Validate the identifier contains only allowed characters
-    // RaisinDB workspaces use alphanumeric + underscore
-    if name
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-    {
+    // Bare only for [A-Za-z0-9_]; anything else (a hyphenated workspace such as `mini-apps`) is quoted, or the parser reads `-` as minus
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         name.to_string()
     } else {
         // Quote the identifier if it contains special characters
@@ -708,7 +705,7 @@ mod tests {
     fn test_escape_identifier() {
         assert_eq!(escape_identifier("content"), "content");
         assert_eq!(escape_identifier("my_workspace"), "my_workspace");
-        assert_eq!(escape_identifier("test-ws"), "test-ws");
+        assert_eq!(escape_identifier("test-ws"), "\"test-ws\""); // a bare `-` parses as minus
     }
 
     #[test]

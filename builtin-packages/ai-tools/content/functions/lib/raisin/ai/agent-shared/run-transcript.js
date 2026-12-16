@@ -22,6 +22,7 @@ import { resolveStreamChannel, emitConversationEvent } from './streaming.js';
 import { safeName, turnMessageName, shortRun } from './run-names.js';
 import { plainReferences } from './utils.js';
 import { mirrorToolCall } from './run-tool-mirror.js';
+import { callDurations } from './run-turn-mirror.js';
 
 const nowIso = () => new Date().toISOString();
 
@@ -121,8 +122,12 @@ export async function writeToolResults(ctx, prevMsg, toolResults, options = {}) 
   let mirrored = 0;
   // Results go to the person only for an agent that streams them; the turn records that, so every writer agrees.
   const includeResult = options.streamResults === true || (prevMsg.properties && prevMsg.properties.run_stream_results === true);
-  for (const tr of toolResults) {
-    if (!tr || !tr.call_id) continue;
+  // Begin-to-finish time of each call, from the run's operation events.
+  const need = toolResults.filter((t) => t && t.call_id && !(Number(t.duration_ms) >= 0) && !t.synthetic).map((t) => t.call_id);
+  const durations = need.length ? await callDurations(ctx.runId, need) : {};
+  for (const tr0 of toolResults) {
+    if (!tr0 || !tr0.call_id) continue;
+    const tr = durations[tr0.call_id] !== undefined ? { ...tr0, duration_ms: durations[tr0.call_id] } : tr0;
     const call = calls.find((c) => c.call_id === tr.call_id) || { call_id: tr.call_id, name: 'tool', args: {} };
     const { failed, error } = resultProps(tr.content);
     const name = `tool-call-${safeName(tr.call_id)}`;
@@ -149,7 +154,11 @@ export async function writeToolResults(ctx, prevMsg, toolResults, options = {}) 
     await createOrGet(ctx.workspace, callNode.path, {
       name: 'result',
       node_type: 'raisin:AIToolResult',
-      properties: failed ? { result: tr.content, error } : { result: tr.content },
+      properties: {
+        result: tr.content,
+        ...(failed ? { error } : {}),
+        ...(Number(tr.duration_ms) >= 0 && tr.duration_ms !== null ? { duration_ms: Math.round(Number(tr.duration_ms)) } : {}),
+      },
     });
     written += 1;
     await emitConversationEvent('conversation:tool_call_completed', {

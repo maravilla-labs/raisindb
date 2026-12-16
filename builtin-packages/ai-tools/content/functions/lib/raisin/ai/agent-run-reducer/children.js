@@ -18,6 +18,8 @@ const WAIT_FUNCTION = '/lib/raisin/ai/wait-for-agents';
 const TERMINAL = new Set(['completed', 'failed', 'stopped']);
 const MAX_CHILDREN = 24;
 const MAX_REWAITS = 32;
+/** How many times one person's message may be followed by the runtime's own wait for children. */
+export const MAX_AUTO_WAITS = 8;
 
 function upsert(state, c) {
   if (!c || !c.run_id) return;
@@ -104,7 +106,7 @@ export function continueWait(state, fx, env, toolContext) {
     mutating: false,
     replay_safe: true,
     interruptible: true,
-    for_call_id: aw.call_id,
+    ...(aw.call_id ? { for_call_id: aw.call_id } : {}),
   });
   state.awaiting = { ...aw, effect_id: effectId, rewaits };
   return effectId;
@@ -121,6 +123,11 @@ export function interruptWait(state, run) {
   const open = Array.isArray(run.open_requests) ? run.open_requests : [];
   const parked = open.some((r) => r && r.kind === 'external' && r.effect_id === aw.effect_id);
   if (!parked) return false;
+  // The runtime's own wait (no model call behind it) has no call to answer.
+  if (!aw.call_id) {
+    state.awaiting = null;
+    return true;
+  }
   state.results.push({
     call_id: aw.call_id,
     synthetic: true,
@@ -180,4 +187,59 @@ export function scopeViolations(state, writes) {
   }
   if (out.length) note(state, 'write_scope_violation', `wrote outside the granted scope: ${out.join(', ')}`, 'error');
   return out;
+}
+
+/**
+ * The model ended its turn (no tool call) while a child still works. A run
+ * that ends stops its children, and a child's answer would reach nobody, so
+ * the RUNTIME waits for them: the same `wait_for_agents`, issued here, parked
+ * on the child's hand-back (and kept parked while the child asks a person
+ * something, who answers it in the child's thread). A new message from the
+ * person interrupts the wait. Returns true when the wait was issued.
+ */
+export function awaitChildren(state, fx, toolContext) {
+  if (!liveChildren(state).length) return false;
+  if ((state.auto_waits || 0) >= MAX_AUTO_WAITS) return false;
+  state.auto_waits = (state.auto_waits || 0) + 1;
+  const args = { mode: 'all', park: true };
+  const effectId = fx.push('call_tool', {
+    tool: WAIT_FUNCTION,
+    args: { ...args, __raisin_context: toolContext },
+    mutating: false,
+    replay_safe: true,
+    interruptible: true,
+  });
+  state.awaiting = {
+    kind: 'tool', effect_id: effectId, call_id: null, name: 'wait_for_agents', function_path: WAIT_FUNCTION,
+    args, mutating: false, label: null, auto: true,
+  };
+  return true;
+}
+
+const clip = (v, n) => (typeof v === 'string' ? (v.length > n ? `${v.slice(0, n)}...` : v) : '');
+
+/**
+ * What the runtime tells the model when the children it waited for are done:
+ * each child's final answer (or its failure and the reason), framed as a
+ * background result, not as something the person wrote.
+ */
+export function backgroundResult(env) {
+  const p = env && !env.legacy && env.payload && typeof env.payload === 'object' ? env.payload : {};
+  const children = (Array.isArray(p.children) ? p.children : []).filter((c) => c && (TERMINAL.has(c.status) || c.handed_back));
+  const blocks = children.map((c) => {
+    const bits = [`agent="${c.agent_ref || ''}"`, `key="${c.key || c.run_id}"`, `status="${c.status}"`];
+    if (c.outcome) bits.push(`outcome="${c.outcome}"`);
+    if (c.failure_code) bits.push(`reason="${c.failure_code}"`);
+    const body = clip(c.summary, 3000) || (c.status === 'completed' ? '(it gave no final answer)' : `(it ${c.status} without a final answer)`);
+    const written = (Array.isArray(c.artifacts) ? c.artifacts : []).map((a) => a && a.locator && `${a.locator.workspace}:${a.locator.path}`).filter(Boolean).slice(0, 10);
+    return `<background-result ${bits.join(' ')}>\n${body}${written.length ? `\nWritten: ${written.join(', ')}` : ''}\n</background-result>`;
+  });
+  const messages = (Array.isArray(p.messages) ? p.messages : []).slice(0, 5)
+    .map((m) => `<background-message from="${m.from_run || ''}">${clip(typeof m.message === 'string' ? m.message : JSON.stringify(m.message || ''), 1500)}</background-message>`);
+  if (!blocks.length && !messages.length) return null;
+  return [
+    'A child run you started has finished. Its answer is below; it is work already done in the background, not something the person wrote.',
+    ...blocks, ...messages,
+    'Tell the person what it did, in their words and in a few sentences: what exists now and where, what failed and why, or what is still open. Do not redo its work.',
+  ].join('\n');
 }
