@@ -27,6 +27,42 @@ use super::types::{AuthTokensResponse, IdentityInfo};
 // Repository Access
 // ============================================================================
 
+/// The FIRST proof of an identity's mailbox, from whichever path supplies it (mailed magic link, OIDC, token exchange, an admin
+/// marking the address verified). Everything issued while the address was unproven (sessions of strategy `function_sign_in` and
+/// whatever derived from them: rotated or refreshed sessions, app sessions) belongs to this identity and predates now, so ALL of its
+/// live sessions end, and the function-minted sign-in tokens still outstanding die. Call it AFTER the identity is saved verified and
+/// BEFORE the new session is created. An `Err` must refuse the sign-in (fail closed). `tokens` is None where no repository is known:
+/// the redeem path then still refuses a function token for a verified identity.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn on_mailbox_proven(
+    sessions: &SessionRepository,
+    tokens: Option<&raisin_rocksdb::OneTimeTokenStore>,
+    tenant_id: &str,
+    identity: &Identity,
+    was_verified: bool,
+) -> Result<(), ApiError> {
+    if was_verified || !identity.email_verified {
+        return Ok(());
+    }
+    sessions
+        .revoke_all_for_identity(tenant_id, &identity.identity_id, "mailbox proven", "system:mailbox-proof")
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "failed to revoke sessions issued before the mailbox was proven");
+            ApiError::internal("could not complete sign-in")
+        })?;
+    if let Some(store) = tokens {
+        store
+            .invalidate_function_sign_in(&identity.identity_id, &identity.email)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "failed to end outstanding function sign-in tokens");
+                ApiError::internal("could not complete sign-in")
+            })?;
+    }
+    Ok(())
+}
+
 /// Authentication repositories bundle for cleaner handler signatures.
 #[cfg(feature = "storage-rocksdb")]
 pub struct AuthRepositories {
@@ -310,5 +346,96 @@ mod tests {
         assert_eq!(mask_email("a@example.com"), "a***@example.com");
         assert_eq!(mask_email("ab@example.com"), "ab***@example.com");
         assert_eq!(mask_email("invalid"), "***");
+    }
+}
+
+#[cfg(all(test, feature = "storage-rocksdb"))]
+mod mailbox_proof_tests {
+    use super::*;
+    use raisin_rocksdb::{open_db, OperationCapture};
+
+    fn sessions() -> (tempfile::TempDir, SessionRepository) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Arc::new(open_db(dir.path()).unwrap());
+        let op = Arc::new(OperationCapture::disabled(db.clone()));
+        (dir, SessionRepository::new(db, op))
+    }
+
+    async fn session(repo: &SessionRepository, id: &str, identity: &str, strategy: &str) {
+        let exp = StorageTimestamp::from_nanos(
+            StorageTimestamp::now().timestamp_nanos() + 3_600_000_000_000,
+        )
+        .unwrap();
+        let s = Session::new(
+            id.into(),
+            "t".into(),
+            identity.into(),
+            strategy.into(),
+            format!("fam-{id}"),
+            exp,
+        );
+        repo.create("t", &s, "test").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_first_proof_ends_every_session_of_that_identity_and_no_other() {
+        let (_d, repo) = sessions();
+        session(&repo, "vouched", "id-1", "function_sign_in").await;
+        session(&repo, "derived", "id-1", "oauth_app").await;
+        session(&repo, "other", "id-2", "magic_link").await;
+        let mut ident = Identity::new("id-1".into(), "t".into(), "a@example.com".into());
+        ident.email_verified = true;
+
+        // already verified before: nothing is touched
+        on_mailbox_proven(&repo, None, "t", &ident, true)
+            .await
+            .unwrap();
+        assert!(repo.get("t", "vouched").await.unwrap().unwrap().is_valid());
+
+        on_mailbox_proven(&repo, None, "t", &ident, false)
+            .await
+            .unwrap();
+        assert!(!repo.get("t", "vouched").await.unwrap().unwrap().is_valid());
+        assert!(!repo.get("t", "derived").await.unwrap().unwrap().is_valid());
+        assert!(repo.get("t", "other").await.unwrap().unwrap().is_valid());
+    }
+
+    #[tokio::test]
+    async fn an_identity_that_is_still_unverified_loses_nothing() {
+        let (_d, repo) = sessions();
+        session(&repo, "vouched", "id-1", "function_sign_in").await;
+        let ident = Identity::new("id-1".into(), "t".into(), "a@example.com".into());
+        on_mailbox_proven(&repo, None, "t", &ident, false)
+            .await
+            .unwrap();
+        assert!(repo.get("t", "vouched").await.unwrap().unwrap().is_valid());
+    }
+}
+
+/// The order is the safety: the proof (revoke sessions, end function tokens) runs BEFORE `email_verified = true` is saved. If it ran
+/// after and failed, the next proof would see an already verified identity and never revoke. Each verify path must therefore call
+/// `on_mailbox_proven` before its identity `upsert`.
+#[cfg(test)]
+mod proof_order_tests {
+    #[test]
+    fn every_verify_path_proves_the_mailbox_before_it_saves_the_identity() {
+        for (name, src) in [
+            ("magic_link", include_str!("magic_link.rs")),
+            ("token_exchange", include_str!("token_exchange.rs")),
+            ("oidc/identity", include_str!("oidc/identity.rs")),
+            ("identity_users", include_str!("../identity_users.rs")),
+        ] {
+            let prod = src.split("#[cfg(test)]").next().unwrap();
+            let proof = prod
+                .find("on_mailbox_proven(")
+                .unwrap_or_else(|| panic!("{name}: no call"));
+            let save = prod
+                .find(".upsert(")
+                .unwrap_or_else(|| panic!("{name}: no save"));
+            assert!(
+                proof < save,
+                "{name}: the proof must run before the identity is saved"
+            );
+        }
     }
 }

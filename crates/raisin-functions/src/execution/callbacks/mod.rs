@@ -504,6 +504,16 @@ where
             .identity_repo
             .as_ref()
             .map(|r| identities::create_identity_find_by_email(r.clone(), tenant_id.clone())),
+        identity_create: deps.identity_repo.as_ref().map(|r| {
+            identities::create_identity_create(
+                r.clone(),
+                deps.identity_token_storage.clone(),
+                tenant_id.clone(),
+                repo_id.clone(),
+                auth_context.clone(),
+                None,
+            )
+        }),
         identity_update: deps.identity_repo.as_ref().map(|r| {
             identities::create_identity_update::<S, B>(
                 r.clone(),

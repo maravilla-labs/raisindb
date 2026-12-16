@@ -389,6 +389,38 @@ identity the request is about, so the grant is all-or-nothing and must be
 typed into the one function that needs it — `update` can rename an account
 and set its password, which is an account takeover in the wrong hands.
 
+`raisin.identities.create(email, { display_name?, sign_in? })` makes an unverified,
+passwordless identity for an address that has none (`[identities:exists]` otherwise;
+the existing identity is never returned or changed). It needs two more flags,
+both off by default:
+
+```yaml
+identity_policy:
+  enabled: true
+  create: true              # raisin.identities.create
+  sign_in_on_create: true   # also required for { sign_in: true }
+```
+
+With `sign_in: true` the result carries `sign_in_token` (valid 5 minutes, for
+this new identity only) and `verify_path`; redeem it with
+`GET <verify_path>?token=…` and `Accept: application/json`
+(`/auth/<repo>/function-sign-in/verify`). It is **not** a magic link: nobody
+proved the mailbox, so redeeming it does not mark the address verified and the
+session is tagged `function_sign_in`. The identity becomes verified only when a
+real mailed magic link is redeemed (or OIDC, token exchange or an admin proves the
+address), and that first proof ends EVERY live session of the identity (so
+refreshed or derived sessions go too) and kills outstanding function tokens. A
+function token is also refused once the identity is verified or its address
+changed, and a `function_sign_in` session cannot approve an OAuth app sign-in. This lets an invite flow sign
+someone in while `allow_registration` stays off. Access tokens of such a session last 10
+minutes at most. A function that throws is retried by the job queue, so a synchronous
+caller sees the error only after the retries or its wait timeout: answer expected
+refusals (such as `[identities:exists]`) as a normal result. Creating is atomic per
+address: concurrent creates yield one winner and `[identities:exists]` for the
+rest. Creates are
+limited to 30 per tenant and repository per 10 minutes and are audit-logged
+(masked address, no token).
+
 What a function can never do is mark an address verified. `email_verified`
 in a patch is refused, and a rename always clears the flag: a rename proves
 the caller could *type* an address, only the magic-link verify step proves

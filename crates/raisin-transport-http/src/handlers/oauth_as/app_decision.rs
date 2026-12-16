@@ -104,6 +104,24 @@ fn open_pending(
 }
 
 /// `GET /auth/{repo}/oauth/request?request=...`
+/// Only a sign-in whose mailbox was proven by the person (not one a function vouched for) may approve an app.
+fn may_approve_app(strategy_id: &str) -> bool {
+    strategy_id != raisin_models::auth::FUNCTION_SIGN_IN_STRATEGY && strategy_id != "oauth_app"
+}
+
+#[cfg(test)]
+mod approver_tests {
+    use super::may_approve_app;
+
+    #[test]
+    fn a_function_vouched_session_cannot_approve_an_app() {
+        assert!(!may_approve_app("function_sign_in"));
+        assert!(!may_approve_app("oauth_app"));
+        assert!(may_approve_app("magic_link"));
+        assert!(may_approve_app("local"));
+    }
+}
+
 pub async fn request_info(
     State(state): State<AppState>,
     Extension(tenant_info): Extension<TenantInfo>,
@@ -213,6 +231,10 @@ pub async fn decide(
     };
     if session.strategy_id == "oauth_app" {
         return approver_not_allowed("an app session cannot approve another app sign-in");
+    }
+    // A sign-in a function vouched for (the mailbox was never proven) must not mint a persistent app session.
+    if !may_approve_app(&session.strategy_id) {
+        return approver_not_allowed("verify your email address with a mailed sign-in link first");
     }
     let settings = resolve_app_oauth(&state, &tenant_id, &repo).await;
     let age = chrono::Utc::now().timestamp() - session.created_at.as_datetime().timestamp();

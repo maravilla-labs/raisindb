@@ -43,6 +43,7 @@ async fn function_transaction_statements_hit_the_prepared_statement_cache() {
         lock_manager: None,
         secret_store: None,
         identity_repo: None,
+        identity_token_storage: None,
         mount_content: None,
         schema_stats_cache: None,
     });

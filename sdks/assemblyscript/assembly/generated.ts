@@ -409,6 +409,11 @@ export namespace http {
 }
 
 export namespace identities {
+  /** `raisin.identities.create` — registry method `identities_create`. Returns raw JSON. */
+  export function create(email: string, opts: string | null): string {
+    return call("identities_create", argsOf([jsonString(email), (opts == null ? "null" : opts!)]));
+  }
+
   /** `raisin.identities.findByEmail` — registry method `identities_findByEmail`. Returns raw JSON. */
   export function findByEmail(email: string): string {
     return call("identities_findByEmail", argsOf([jsonString(email)]));

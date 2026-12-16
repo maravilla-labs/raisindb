@@ -36,6 +36,7 @@ raisin-ai = { path = "../raisin-ai", features = ["pdf", "pdf-markdown", "ocr"] }
 pdf_oxide = "0.2"
 raisin-flow-runtime = { path = "../raisin-flow-runtime" }
 raisin-rocksdb = { path = "../raisin-rocksdb" }
+raisin-auth = { path = "../raisin-auth" }
 raisin-binary = { path = "../raisin-binary" }
 raisin-indexer = { path = "../raisin-indexer" }
 raisin-hnsw = { path = "../raisin-hnsw" }

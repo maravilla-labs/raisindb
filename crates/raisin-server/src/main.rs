@@ -814,6 +814,7 @@ async fn async_main() {
                 // an opaque decrypt.
                 secret_store: storage.secret_store().ok(),
                 identity_repo: Some(Arc::new(storage.identity_repository())),
+                identity_token_storage: Some(storage.clone()),
                 schema_stats_cache: Some(schema_stats_cache.clone()),
                 // What lets a function read a mounted asset's bytes when the
                 // local cache has expired.

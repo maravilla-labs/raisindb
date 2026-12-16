@@ -73,3 +73,72 @@ async fn test_email_case_insensitive() {
         .unwrap();
     assert!(found.is_some());
 }
+
+/// Many concurrent creates of ONE address: exactly one wins, the rest are told it is taken, and the address maps to the winner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_creates_of_one_address_have_one_winner() {
+    let (_temp_dir, db, op_capture) = setup_test();
+    let repo = Arc::new(IdentityRepository::new(db, op_capture));
+
+    let mut tasks = Vec::new();
+    for i in 0..16 {
+        let repo = repo.clone();
+        tasks.push(tokio::spawn(async move {
+            // different case and spacing of the same address must still collide
+            let email = if i % 2 == 0 {
+                "Race@Example.com"
+            } else {
+                "race@example.com"
+            };
+            let identity =
+                Identity::new(format!("id-{i}"), "tenant-1".to_string(), email.to_string());
+            repo.create_if_email_free("tenant-1", &identity, "test")
+                .await
+                .unwrap()
+        }));
+    }
+    let mut winners = 0;
+    for t in tasks {
+        if t.await.unwrap() {
+            winners += 1;
+        }
+    }
+    assert_eq!(winners, 1, "exactly one concurrent create may win");
+    assert!(repo
+        .find_by_email("tenant-1", "race@example.com")
+        .await
+        .unwrap()
+        .is_some());
+
+    // and a later create is refused without touching the winner
+    let late = Identity::new("late".into(), "tenant-1".into(), "race@example.com".into());
+    assert!(!repo
+        .create_if_email_free("tenant-1", &late, "test")
+        .await
+        .unwrap());
+    assert!(repo.get("tenant-1", "late").await.unwrap().is_none());
+}
+
+/// Every writer is subject to one-address-one-identity: a plain upsert of a DIFFERENT identity with a taken address is refused,
+/// whatever its case, and the holder is untouched. The same identity may be written again.
+#[tokio::test]
+async fn upsert_refuses_an_address_another_identity_holds() {
+    let (_temp_dir, db, op_capture) = setup_test();
+    let repo = IdentityRepository::new(db, op_capture);
+    let first = Identity::new("id-1".into(), "t".into(), "dup@example.com".into());
+    repo.upsert("t", &first, "test").await.unwrap();
+    let second = Identity::new("id-2".into(), "t".into(), "DUP@example.com".into());
+    assert!(repo.upsert("t", &second, "test").await.is_err());
+    assert!(repo.get("t", "id-2").await.unwrap().is_none());
+    repo.upsert("t", &first, "test")
+        .await
+        .expect("the holder may be rewritten");
+    assert_eq!(
+        repo.find_by_email("t", "dup@example.com")
+            .await
+            .unwrap()
+            .unwrap()
+            .identity_id,
+        "id-1"
+    );
+}

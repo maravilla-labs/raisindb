@@ -469,6 +469,7 @@ where
                         .rocksdb_storage
                         .as_ref()
                         .map(|s| Arc::new(s.identity_repository())),
+                    identity_token_storage: ws_state.rocksdb_storage.clone(),
                     schema_stats_cache: ws_state.schema_stats_cache.clone(),
                 });
 

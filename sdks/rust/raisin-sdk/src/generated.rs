@@ -1267,6 +1267,29 @@ pub mod http {
 }
 
 pub mod identities {
+    /// `raisin.identities.create` — registry method `identities_create`.
+    pub fn create(email: &str, opts: Option<::serde_json::Value>) -> crate::Result<::serde_json::Value> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(email)?,
+            ::serde_json::to_value(opts)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("identities_create", &args)?;
+        crate::wire::decode_json(&raw)
+    }
+
+    /// Typed form of `create`. `T` is inferred from the binding site
+    /// (turbofish is unavailable when the method takes a JSON argument).
+    pub fn create_as<T: ::serde::de::DeserializeOwned>(email: &str, opts: Option<::serde_json::Value>) -> crate::Result<T> {
+        let args = ::serde_json::Value::Array(vec![
+            ::serde_json::to_value(email)?,
+            ::serde_json::to_value(opts)?,
+        ])
+        .to_string();
+        let raw = crate::host::call("identities_create", &args)?;
+        crate::wire::decode_json_as(&raw)
+    }
+
     /// `raisin.identities.findByEmail` — registry method `identities_findByEmail`.
     pub fn find_by_email(email: &str) -> crate::Result<Option<::serde_json::Value>> {
         let args = ::serde_json::Value::Array(vec![

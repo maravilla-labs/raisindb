@@ -76,3 +76,28 @@ pub type IdentityUpdateCallback = Arc<
         + Send
         + Sync,
 >;
+
+/// Options for `raisin.identities.create`.
+#[derive(Debug, Clone, Default)]
+pub struct IdentityCreateOpts {
+    /// Display name for the new identity.
+    pub display_name: Option<String>,
+    /// Also mint ONE magic-link sign-in token for this new identity.
+    pub sign_in: bool,
+    /// Which function asked (its node path), set by the API layer, never by the caller. Stored on the sign-in token's
+    /// context and logged.
+    pub issuer: String,
+}
+
+/// Create an identity for an (already normalised) email and resolve to its
+/// public shape, plus `sign_in_token` and `verify_path` when `sign_in` was set.
+///
+/// Fails with `[identities:exists]` when the address already has an identity.
+pub type IdentityCreateCallback = Arc<
+    dyn Fn(
+            String,             // email
+            IdentityCreateOpts, // options
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+        + Send
+        + Sync,
+>;

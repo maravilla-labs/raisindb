@@ -410,6 +410,11 @@ type IdentitiesAPI struct{}
 // Identities is the entry point for the `raisin.identities` namespace.
 var Identities IdentitiesAPI
 
+// Create calls the RaisinDB registry method "identities_create".
+func (IdentitiesAPI) Create(email string, opts any) (json.RawMessage, error) {
+	return callJSON("identities_create", []any{email, opts})
+}
+
 // FindByEmail calls the RaisinDB registry method "identities_findByEmail".
 func (IdentitiesAPI) FindByEmail(email string) (json.RawMessage, error) {
 	return callJSON("identities_findByEmail", []any{email})

@@ -813,7 +813,10 @@ async fn identities_denied_without_policy() {
 /// `enabled: false` spelled out is the same as absent.
 #[tokio::test]
 async fn identities_denied_when_explicitly_disabled() {
-    let api = api_with_identity_policy(IdentityPolicy { enabled: false });
+    let api = api_with_identity_policy(IdentityPolicy {
+        enabled: false,
+        ..Default::default()
+    });
     let err = api
         .impl_identity_find_by_email("ada@example.com")
         .await
@@ -1443,4 +1446,159 @@ mod sandbox {
         let e = sys.branch_reset("agent_sandbox/h", "main").await.err();
         assert!(matches!(e, Some(raisin_error::Error::Validation(m)) if m.contains("callback")));
     }
+}
+
+// ============================================================================
+// raisin.identities.create — the typed `create` / `sign_in_on_create` gate
+// ============================================================================
+
+use crate::api::IdentityCreateOpts;
+
+fn api_for_create(
+    policy: IdentityPolicy,
+    tenant: &str,
+) -> (
+    RaisinFunctionApi,
+    std::sync::Arc<std::sync::Mutex<Vec<(String, IdentityCreateOpts)>>>,
+) {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<(String, IdentityCreateOpts)>>> = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let callbacks = RaisinFunctionApiCallbacks::default().with_identity_create(Arc::new(
+        move |email: String, opts: IdentityCreateOpts| {
+            s.lock().unwrap().push((email.clone(), opts.clone()));
+            Box::pin(async move { Ok(serde_json::json!({ "id": "new-id", "email": email })) })
+        },
+    ));
+    let ctx = ExecutionContext::new(tenant, "repo1", "main", "test-user");
+    let api = RaisinFunctionApi::new(ctx, NetworkPolicy::default(), callbacks)
+        .with_identity_policy(policy);
+    (api, seen)
+}
+
+#[tokio::test]
+async fn identity_create_is_denied_by_default_and_by_enabled_alone() {
+    for policy in [IdentityPolicy::default(), IdentityPolicy::allow()] {
+        let (api, seen) = api_for_create(policy, "t-deny");
+        let err = api
+            .impl_identity_create("a@example.com", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, raisin_error::Error::PermissionDenied(_)),
+            "{err}"
+        );
+        assert!(
+            err.to_string().contains("[identities:policy_denied]"),
+            "{err}"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "callback must not run");
+    }
+    let (api, _) = api_for_create(IdentityPolicy::allow(), "t-deny");
+    let err = api
+        .impl_identity_create("a@example.com", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("create: true"),
+        "names the flag: {err}"
+    );
+}
+
+#[tokio::test]
+async fn identity_create_sign_in_needs_its_own_flag() {
+    let policy = IdentityPolicy {
+        enabled: true,
+        create: true,
+        sign_in_on_create: false,
+    };
+    let (api, seen) = api_for_create(policy, "t-signin");
+    // Plain create works.
+    api.impl_identity_create("a@example.com", serde_json::json!({ "display_name": "A" }))
+        .await
+        .unwrap();
+    // sign_in is denied and names the missing flag.
+    let err = api
+        .impl_identity_create("b@example.com", serde_json::json!({ "sign_in": true }))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, raisin_error::Error::PermissionDenied(_)),
+        "{err}"
+    );
+    assert!(err.to_string().contains("sign_in_on_create"), "{err}");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn identity_create_refuses_unknown_options_and_normalises_the_email() {
+    let (api, seen) = api_for_create(IdentityPolicy::allow_create_and_sign_in(), "t-opts");
+    for bad in [
+        serde_json::json!({ "email_verified": true }),
+        serde_json::json!({ "password": "x" }),
+        serde_json::json!("nope"),
+        serde_json::json!({ "sign_in": "yes" }),
+    ] {
+        let err = api
+            .impl_identity_create("a@example.com", bad)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("[identities:invalid_opts]"),
+            "{err}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
+    api.impl_identity_create(
+        "  Ada@Example.COM ",
+        serde_json::json!({ "display_name": " Ada ", "sign_in": true }),
+    )
+    .await
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].0, "ada@example.com");
+    assert_eq!(seen[0].1.display_name.as_deref(), Some("Ada"));
+    assert!(seen[0].1.sign_in);
+}
+
+#[tokio::test]
+async fn identity_create_rejects_non_addresses() {
+    let (api, seen) = api_for_create(IdentityPolicy::allow_create_and_sign_in(), "t-addr");
+    for bad in ["", "   ", "nope", "@x.com", "a@"] {
+        let err = api
+            .impl_identity_create(bad, serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("[identities:invalid_email]"),
+            "{bad}: {err}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn identity_create_is_rate_limited_per_tenant_and_repo() {
+    let (api, _) = api_for_create(IdentityPolicy::allow_create_and_sign_in(), "t-rate");
+    for i in 0..30 {
+        api.impl_identity_create(&format!("u{i}@example.com"), serde_json::json!({}))
+            .await
+            .unwrap_or_else(|e| panic!("create {i} should pass: {e}"));
+    }
+    let err = api
+        .impl_identity_create("u31@example.com", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("[identities:rate_limited]"),
+        "{err}"
+    );
+
+    // Another tenant has its own window.
+    let (other, _) = api_for_create(IdentityPolicy::allow_create_and_sign_in(), "t-rate-other");
+    other
+        .impl_identity_create("x@example.com", serde_json::json!({}))
+        .await
+        .unwrap();
 }

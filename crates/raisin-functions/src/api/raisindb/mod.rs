@@ -952,6 +952,11 @@ impl FunctionApi for RaisinFunctionApi {
         self.impl_identity_update(id, patch).await
     }
 
+    async fn identity_create(&self, email: &str, opts: Value) -> Result<Value> {
+        self.refuse_on_sandbox("raisin.identities.create")?;
+        self.impl_identity_create(email, opts).await
+    }
+
     // ========== Crypto (native primitives) ==========
 
     async fn crypto_verify_jwt(&self, token: &str, opts: Value) -> Result<Value> {

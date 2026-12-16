@@ -808,6 +808,36 @@ async fn request_magic_link_core(
 // Verify
 // ============================================================================
 
+/// A function-minted token redeems only for an identity whose mailbox is still unproven and whose address is the one the token
+/// was minted for.
+#[cfg(feature = "storage-rocksdb")]
+fn function_token_redeemable(
+    identity_verified: bool,
+    identity_email: &str,
+    token_email: &str,
+) -> bool {
+    !identity_verified
+        && identity_email
+            .trim()
+            .eq_ignore_ascii_case(token_email.trim())
+}
+
+/// Access-token lifetime of a session issued from a function-minted token.
+#[cfg(feature = "storage-rocksdb")]
+const FUNCTION_ACCESS_SECONDS: u64 = 600;
+
+/// Which kind of token a verify route redeems. The two never cross: each route refuses the other's tokens.
+#[cfg(feature = "storage-rocksdb")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Redeem {
+    /// A mailed magic link or password reset: arriving proves the mailbox.
+    Mailed,
+    /// A token minted by `raisin.identities.create(.., { sign_in: true })`: a function vouched for the address, the mailbox
+    /// was NOT proven. The identity must already exist, `email_verified` is not set, and the session is marked so a real
+    /// magic link for the address can revoke it.
+    FunctionMinted,
+}
+
 /// Redeem a token: validate, consume, provision, and issue a session.
 #[cfg(feature = "storage-rocksdb")]
 async fn verify_magic_link_core(
@@ -816,6 +846,18 @@ async fn verify_magic_link_core(
     repo: &str,
     token: &str,
     wants_json: bool,
+) -> Result<Response, ApiError> {
+    redeem_core(state, tenant_id, repo, token, wants_json, Redeem::Mailed).await
+}
+
+#[cfg(feature = "storage-rocksdb")]
+async fn redeem_core(
+    state: &AppState,
+    tenant_id: &str,
+    repo: &str,
+    token: &str,
+    wants_json: bool,
+    kind: Redeem,
 ) -> Result<Response, ApiError> {
     use super::helpers::{
         build_auth_response, create_session, extract_repos, generate_tokens_with_policy,
@@ -850,11 +892,17 @@ async fn verify_magic_link_core(
         .map_err(|e| ApiError::internal(format!("Failed to look up magic link token: {e}")))?
         .ok_or_else(rejected)?;
 
-    if !matches!(
-        stored.purpose,
-        TokenPurpose::MagicLink | TokenPurpose::PasswordReset
-    ) || !stored.is_valid()
-    {
+    let purpose_ok = match kind {
+        Redeem::Mailed => matches!(
+            stored.purpose,
+            TokenPurpose::MagicLink | TokenPurpose::PasswordReset
+        ),
+        Redeem::FunctionMinted => {
+            matches!(&stored.purpose, TokenPurpose::Custom { name } if name == raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE)
+                && stored.identity_id.is_some()
+        }
+    };
+    if !purpose_ok || !stored.is_valid() {
         return Err(rejected());
     }
     let is_reset = stored.purpose == TokenPurpose::PasswordReset;
@@ -900,6 +948,8 @@ async fn verify_magic_link_core(
             }
             identity
         }
+        // A function-minted token is for an identity that exists; it never creates one.
+        None if kind == Redeem::FunctionMinted => return Err(rejected()),
         None => Identity::new(
             uuid::Uuid::new_v4().to_string(),
             tenant_id.to_string(),
@@ -907,13 +957,42 @@ async fn verify_magic_link_core(
         ),
     };
 
-    // Clicking a link delivered to the address IS the proof of the address.
-    identity.email_verified = true;
-    repos
-        .identity
-        .upsert(tenant_id, &identity, "system:magic-link")
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to save identity: {e}")))?;
+    // Clicking a link delivered to the address IS the proof of the address. A function-minted token proves nothing of the kind:
+    // the identity stays as it was (unverified) until a real mailed link is redeemed.
+    let was_verified = identity.email_verified;
+    // Once the mailbox is proven, a vouched-for token is dead, and so is one for a different address than the identity holds.
+    if kind == Redeem::FunctionMinted
+        && !function_token_redeemable(was_verified, &identity.email, &stored.email)
+    {
+        return Err(rejected());
+    }
+    if kind == Redeem::Mailed {
+        identity.email_verified = true;
+    }
+    // The mailbox is proven for the first time. Everything issued while the address was unproven (the function_sign_in session
+    // and whatever derived from it: rotated or refreshed sessions, app sessions, persistent credentials) is a session of this
+    // identity created before now, so ALL of this identity's live sessions end, and outstanding vouched-for tokens die.
+    // Fail closed: if this cannot be done the login is refused.
+    if kind == Redeem::Mailed {
+        super::helpers::on_mailbox_proven(
+            &repos.session,
+            Some(&store),
+            tenant_id,
+            &identity,
+            was_verified,
+        )
+        .await?;
+    }
+
+    // A function-minted redemption changes nothing about the identity, so it writes nothing: a stale copy written back could undo a
+    // verification that landed in the meantime.
+    if kind == Redeem::Mailed {
+        repos
+            .identity
+            .upsert(tenant_id, &identity, "system:magic-link")
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to save identity: {e}")))?;
+    }
 
     let (session, _expires_at) = create_session(
         &repos.session,
@@ -923,6 +1002,8 @@ async fn verify_magic_link_core(
         // password, so it must be distinguishable from an ordinary sign-in.
         if is_reset {
             RESET_STRATEGY
+        } else if kind == Redeem::FunctionMinted {
+            raisin_models::auth::FUNCTION_SIGN_IN_STRATEGY
         } else {
             "magic_link"
         },
@@ -932,6 +1013,32 @@ async fn verify_magic_link_core(
         "system:magic-link",
     )
     .await?;
+
+    // Re-read AFTER the session exists. A mailed verification that landed between the check above and now either already ended
+    // sessions without seeing this one, or will list it when it does; either way a session that now stands on an identity that is
+    // verified (or whose address moved) must not survive.
+    if kind == Redeem::FunctionMinted {
+        let now = repos
+            .identity
+            .get(tenant_id, &identity.identity_id)
+            .await
+            .map_err(|e| ApiError::internal(format!("Failed to re-read identity: {e}")))?;
+        let still_ok = now.as_ref().map_or(false, |i| {
+            function_token_redeemable(i.email_verified, &i.email, &stored.email)
+        });
+        if !still_ok {
+            let _ = repos
+                .session
+                .revoke(
+                    tenant_id,
+                    &session.session_id,
+                    "mailbox proven during sign-in",
+                    "system:magic-link",
+                )
+                .await;
+            return Err(rejected());
+        }
+    }
 
     // Just-in-time provisioning, exactly as the password login path does: a
     // repo the user has never visited still needs a raisin:User node for RLS to
@@ -962,7 +1069,12 @@ async fn verify_magic_link_core(
         }
     };
 
-    let policy = super::policy::load_auth_policy(state, tenant_id).await;
+    let mut policy = super::policy::load_auth_policy(state, tenant_id).await;
+    if kind == Redeem::FunctionMinted {
+        // A session a function vouched for gets short access tokens: a revoke (first real proof of the mailbox) cuts the refresh
+        // at once, and what is already out dies within this window.
+        policy.access_token_seconds = policy.access_token_seconds.min(FUNCTION_ACCESS_SECONDS);
+    }
     let tokens = generate_tokens_with_policy(
         state,
         &identity,
@@ -1166,9 +1278,68 @@ pub async fn verify_magic_link_for_repo(
     .await
 }
 
+/// Redeem a sign-in token minted by a function (`raisin.identities.create(.., { sign_in: true })`).
+///
+/// # Endpoint
+/// GET /auth/{repo}/function-sign-in/verify?token={token}
+///
+/// Same shape as the magic-link verify, but it refuses mailed tokens, never creates an identity, does not mark the address
+/// verified, and issues a session of strategy `function_sign_in`.
+#[cfg(feature = "storage-rocksdb")]
+pub async fn verify_function_sign_in_for_repo(
+    State(state): State<AppState>,
+    Extension(tenant_info): Extension<crate::middleware::TenantInfo>,
+    Path(repo): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<MagicLinkVerifyQuery>,
+) -> Result<Response, ApiError> {
+    redeem_core(
+        &state,
+        &tenant_info.tenant_id,
+        &repo,
+        &query.token,
+        wants_json(&headers),
+        Redeem::FunctionMinted,
+    )
+    .await
+}
+
 #[cfg(all(test, feature = "storage-rocksdb"))]
 mod tests {
     use super::*;
+
+    /// The race of a function-minted redemption against a mailed verification: it writes nothing, and it re-reads the identity AFTER its
+    /// session exists and revokes that session if the mailbox was proven meanwhile.
+    #[test]
+    fn a_function_redemption_writes_nothing_and_rechecks_after_its_session() {
+        let src = include_str!("magic_link.rs");
+        let prod = src.split("#[cfg(all(test").next().unwrap();
+        let upsert = prod.find("\"system:magic-link\")\n            .await\n            .map_err(|e| ApiError::internal(format!(\"Failed to save identity").map(|_| prod.find(".upsert(tenant_id, &identity, \"system:magic-link\")").unwrap()).unwrap();
+        let guard = prod[..upsert].rfind("if kind == Redeem::Mailed {").unwrap();
+        assert!(upsert - guard < 200, "the save is only for the mailed kind");
+        let session = prod
+            .find("let (session, _expires_at) = create_session(")
+            .unwrap();
+        let recheck = prod.find("Re-read AFTER the session exists").unwrap();
+        assert!(
+            recheck > session,
+            "the identity is re-read after the session is created"
+        );
+        assert!(prod[recheck..].contains("mailbox proven during sign-in"));
+    }
+
+    #[test]
+    fn a_function_token_is_dead_once_the_mailbox_is_proven_or_the_address_differs() {
+        assert!(function_token_redeemable(false, "A@x.com", "a@x.com"));
+        assert!(
+            !function_token_redeemable(true, "a@x.com", "a@x.com"),
+            "verified identity"
+        );
+        assert!(
+            !function_token_redeemable(false, "b@x.com", "a@x.com"),
+            "address changed"
+        );
+    }
 
     fn config() -> LinkConfig {
         LinkConfig {

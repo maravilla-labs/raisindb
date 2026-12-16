@@ -116,6 +116,7 @@ pub struct RaisinFunctionApiCallbacks {
     // Tenant-identity callbacks
     pub identity_find_by_email: Option<IdentityFindByEmailCallback>,
     pub identity_update: Option<IdentityUpdateCallback>,
+    pub identity_create: Option<IdentityCreateCallback>,
 }
 
 impl RaisinFunctionApiCallbacks {
@@ -523,6 +524,11 @@ impl RaisinFunctionApiCallbacks {
 
     pub fn with_identity_update(mut self, callback: IdentityUpdateCallback) -> Self {
         self.identity_update = Some(callback);
+        self
+    }
+
+    pub fn with_identity_create(mut self, callback: IdentityCreateCallback) -> Self {
+        self.identity_create = Some(callback);
         self
     }
 }

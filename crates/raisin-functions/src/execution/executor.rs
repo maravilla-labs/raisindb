@@ -368,6 +368,7 @@ where
         lock_manager: deps.lock_manager.clone(),
         secret_store: deps.secret_store.clone(),
         identity_repo: deps.identity_repo.clone(),
+        identity_token_storage: deps.identity_token_storage.clone(),
         schema_stats_cache: deps.schema_stats_cache.clone(),
         // Carried, not dropped. This struct is REBUILT from the deps the caller
         // handed us, so hard-coding `None` here discarded a resolver the caller

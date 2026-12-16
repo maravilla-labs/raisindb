@@ -113,6 +113,14 @@ where
     /// denies by default.
     pub identity_repo: Option<Arc<raisin_rocksdb::repositories::IdentityRepository>>,
 
+    /// The RocksDB handle `raisin.identities.create(.., { sign_in: true })`
+    /// needs to store its one-time sign-in token (optional).
+    ///
+    /// `None` makes a `sign_in` create fail before it creates anything. Like
+    /// `identity_repo`, being present is not a grant: the function's
+    /// `IdentityPolicy` (`create`, `sign_in_on_create`) gates every call.
+    pub identity_token_storage: Option<Arc<raisin_rocksdb::RocksDBStorage>>,
+
     /// Resolves the virtual-mount sync engine, for fetching a mounted asset's
     /// bytes when a function reads them and the local cache is empty.
     ///

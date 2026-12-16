@@ -15,6 +15,7 @@
 //! - `POST /auth/magic-link` - Request magic link
 //! - `GET /auth/magic-link/verify` - Verify magic link token
 //! - `GET /auth/{repo}/magic-link/verify` - Verify a repo-scoped magic link token
+//! - `GET /auth/{repo}/function-sign-in/verify` - Redeem a sign-in token minted by a function (mailbox NOT proven)
 //! - `GET /auth/oidc/{provider}` - Start OIDC flow
 //! - `GET /auth/oidc/{provider}/callback` - OIDC callback
 //! - `POST /auth/{repo}/token-exchange` - Sign in with a token a trusted issuer signed
@@ -73,7 +74,8 @@ pub use local::{login, login_for_repo, register, register_for_repo};
 #[cfg(feature = "storage-rocksdb")]
 pub use magic_link::{
     request_magic_link, request_magic_link_for_repo, request_password_reset,
-    request_password_reset_for_repo, verify_magic_link, verify_magic_link_for_repo,
+    request_password_reset_for_repo, verify_function_sign_in_for_repo, verify_magic_link,
+    verify_magic_link_for_repo,
 };
 
 #[cfg(feature = "storage-rocksdb")]

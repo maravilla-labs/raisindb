@@ -588,6 +588,20 @@ pub struct IdentityPolicy {
     /// `false` (the default) denies every `raisin.identities.*` call.
     #[serde(default)]
     pub enabled: bool,
+
+    /// Whether this function may create a tenant identity
+    /// (`raisin.identities.create`). Needs `enabled: true` as well.
+    ///
+    /// `enabled` alone keeps its original meaning (findByEmail and update), so
+    /// no existing function gains account creation silently.
+    #[serde(default)]
+    pub create: bool,
+
+    /// Whether `raisin.identities.create(email, { sign_in: true })` may mint a
+    /// one-time sign-in token for the identity it just created. Needs
+    /// `enabled` and `create`.
+    #[serde(default)]
+    pub sign_in_on_create: bool,
 }
 
 impl IdentityPolicy {
@@ -598,8 +612,22 @@ impl IdentityPolicy {
     }
 
     /// A policy that grants `raisin.identities.*`.
+    ///
+    /// Lookup and update only. `create` and `sign_in_on_create` stay off.
     pub fn allow() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    /// A policy that also grants account creation and its sign-in token.
+    pub fn allow_create_and_sign_in() -> Self {
+        Self {
+            enabled: true,
+            create: true,
+            sign_in_on_create: true,
+        }
     }
 
     /// Parse a raw `identity_policy` block, denying (and WARNING) if it will
@@ -834,7 +862,22 @@ mod tests {
         assert!(!IdentityPolicy::default().enabled);
         let from_empty: IdentityPolicy = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!from_empty.enabled);
+        assert!(!from_empty.create);
+        assert!(!from_empty.sign_in_on_create);
         assert!(IdentityPolicy::allow().enabled);
+    }
+
+    /// `enabled: true` alone must not grant creation or the sign-in token.
+    #[test]
+    fn identity_policy_enabled_alone_does_not_grant_create() {
+        let p: IdentityPolicy =
+            serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap();
+        assert!(p.enabled && !p.create && !p.sign_in_on_create);
+        let p: IdentityPolicy = serde_json::from_value(
+            serde_json::json!({ "enabled": true, "create": true, "sign_in_on_create": true }),
+        )
+        .unwrap();
+        assert!(p.create && p.sign_in_on_create);
     }
 
     /// A misspelled key must be a parse error, not a silent `enabled: false`.

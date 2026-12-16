@@ -1169,6 +1169,20 @@ globalThis.raisin = {
             if (r && r.error) throw new Error(r.message || r.error);
             return r;
         },
+        // create(email, { display_name?, sign_in? }) -> public shape
+        //
+        // Needs `identity_policy: { enabled: true, create: true }`; `sign_in`
+        // additionally needs `sign_in_on_create: true`. Creates an unverified
+        // identity with no password. An address that already has one throws
+        // [identities:exists] (the existing identity is never returned or
+        // touched). With `sign_in: true` the result also carries a one-time
+        // `sign_in_token` (5 minutes, this NEW identity only) and `verify_path`;
+        // redeem it with GET <verify_path>?token=... (Accept: application/json).
+        create: (email, opts) => {
+            const r = __call('identities_create', [email, opts === undefined ? null : opts]);
+            if (r && r.error) throw new Error(r.message || r.error);
+            return r;
+        },
     },
     // Transactional email (raisin.email.*).
     // The sender identity (from, replyTo) and the provider credential come from

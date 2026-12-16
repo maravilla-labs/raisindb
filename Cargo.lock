@@ -7705,6 +7705,7 @@ dependencies = [
  "pdf_oxide 0.2.6",
  "raisin-agent-runtime",
  "raisin-ai",
+ "raisin-auth",
  "raisin-binary",
  "raisin-context",
  "raisin-core",

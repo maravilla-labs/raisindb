@@ -112,6 +112,7 @@ declare namespace raisin {
   }
 
   namespace identities {
+    function create(email: string, opts?: any): Promise<any>;
     function findByEmail(email: string): Promise<any | null>;
     function update(id: string, patch: any): Promise<any>;
   }

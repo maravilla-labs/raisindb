@@ -237,10 +237,24 @@ pub(super) async fn exchange(
         return Err(invalid_token());
     }
     // The issuer vouches for the address (checked: `email_verified` was true).
+    let was_verified = identity.email_verified;
     identity.email_verified = true;
     if identity.display_name.is_none() {
         identity.display_name = verified.name.clone();
     }
+    super::helpers::on_mailbox_proven(
+        &repos.session,
+        Some(&raisin_rocksdb::OneTimeTokenStore::new(
+            repos.storage.clone(),
+            tenant_id,
+            repo,
+        )),
+        tenant_id,
+        &identity,
+        was_verified,
+    )
+    .await?;
+
     repos
         .identity
         .upsert(tenant_id, &identity, ACTOR)

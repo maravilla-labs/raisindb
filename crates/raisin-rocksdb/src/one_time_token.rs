@@ -282,6 +282,30 @@ impl OneTimeTokenStore {
         }
     }
 
+    /// Mark every still-unused function-minted sign-in token of `identity_id` / `email` as used. Called when the mailbox is
+    /// proven for the first time: a vouched-for sign-in must not outlive that. Returns how many were ended.
+    pub async fn invalidate_function_sign_in(
+        &self,
+        identity_id: &str,
+        email: &str,
+    ) -> Result<usize> {
+        let service = self.node_service();
+        let mut ended = 0;
+        for node in service.list_by_type(TOKEN_NODE_TYPE).await? {
+            let Ok(tok) = token_from_node(&node) else {
+                continue;
+            };
+            let function_minted = matches!(&tok.purpose, TokenPurpose::Custom { name } if name == raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE);
+            let ours = tok.identity_id.as_deref() == Some(identity_id)
+                || tok.email.eq_ignore_ascii_case(email);
+            if function_minted && ours && !tok.used {
+                self.mark_used(&tok.token_id).await?;
+                ended += 1;
+            }
+        }
+        Ok(ended)
+    }
+
     /// Delete every token whose `expires_at` has passed.
     ///
     /// Returns how many were removed. A used-but-unexpired token is kept until
@@ -463,9 +487,56 @@ fn token_from_node(node: &Node) -> Result<OneTimeToken> {
     })
 }
 
+/// An unused function-minted sign-in token that belongs to this identity or this address.
+fn is_outstanding_function_token(tok: &OneTimeToken, identity_id: &str, email: &str) -> bool {
+    let function_minted = matches!(&tok.purpose, TokenPurpose::Custom { name } if name == raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE);
+    let ours = tok.identity_id.as_deref() == Some(identity_id)
+        || tok.email.trim().eq_ignore_ascii_case(email.trim());
+    function_minted && ours && !tok.used
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unused_function_tokens_of_that_identity_or_address_are_ended() {
+        let mut t = sample_token();
+        t.purpose = TokenPurpose::Custom {
+            name: raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE.to_string(),
+        };
+        t.identity_id = Some("id-1".into());
+        assert!(is_outstanding_function_token(
+            &t,
+            "id-1",
+            "other@example.com"
+        ));
+        assert!(
+            is_outstanding_function_token(&t, "id-2", "USER@example.com"),
+            "by address, case-insensitive"
+        );
+        assert!(!is_outstanding_function_token(
+            &t,
+            "id-2",
+            "other@example.com"
+        ));
+        let mut used = t.clone();
+        used.used = true;
+        assert!(!is_outstanding_function_token(
+            &used,
+            "id-1",
+            "user@example.com"
+        ));
+        let mut magic = t.clone();
+        magic.purpose = TokenPurpose::MagicLink;
+        assert!(
+            !is_outstanding_function_token(&magic, "id-1", "user@example.com"),
+            "a mailed token is never touched"
+        );
+        // and the purpose survives storage, so the match can see it
+        let back = token_from_node(&node_for(&t)).unwrap();
+        assert!(is_outstanding_function_token(&back, "id-1", "x@y.z"));
+    }
 
     fn sample_token() -> OneTimeToken {
         OneTimeToken::new(

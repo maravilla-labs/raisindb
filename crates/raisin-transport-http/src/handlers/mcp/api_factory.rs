@@ -73,6 +73,7 @@ pub(super) fn build_mcp_function_api(
         // grant — the function's own SecretPolicy still gates every call.
         secret_store: state.storage.secret_store().ok(),
         identity_repo: Some(Arc::new(state.storage.identity_repository())),
+        identity_token_storage: Some(state.storage.clone()),
         schema_stats_cache: state.schema_stats_cache.clone(),
     });
 

@@ -5,8 +5,8 @@
 
 //! Tenant-identity API bindings.
 //!
-//! Exposes `raisin.identities.findByEmail(email)` and
-//! `raisin.identities.update(id, patch)` to server-side functions. One
+//! Exposes `raisin.identities.findByEmail(email)`,
+//! `raisin.identities.update(id, patch)` and `raisin.identities.create(email, opts)` to server-side functions. One
 //! descriptor set reaches both runtimes: QuickJS via the `identities` block in
 //! `quickjs/api_wrapper.js`, Starlark auto-generated from the `"identities"`
 //! category.
@@ -72,6 +72,31 @@ pub fn methods() -> Vec<ApiMethodDescriptor> {
                     let id = parser.string()?;
                     let patch = parser.json()?;
                     Ok(InvokeResult::Json(api.identity_update(&id, patch).await?))
+                })
+            },
+        },
+        // identities.create(email, { display_name?, sign_in? }) -> public shape
+        // (+ sign_in_token, verify_path when sign_in is set)
+        ApiMethodDescriptor {
+            internal_name: "identities_create",
+            js_name: "create",
+            py_name: "create",
+            category: "identities",
+            args: vec![
+                ArgSpec::new("email", ArgType::String),
+                ArgSpec::new("opts", ArgType::OptionalJson),
+            ],
+            return_type: ReturnType::Json,
+            invoker: |api: Arc<dyn FunctionApi>,
+                      args: Vec<Value>|
+             -> BoxFuture<'static, Result<InvokeResult>> {
+                Box::pin(async move {
+                    let mut parser = ArgParser::new(&args);
+                    let email = parser.string()?;
+                    let opts = parser
+                        .optional_json()?
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    Ok(InvokeResult::Json(api.identity_create(&email, opts).await?))
                 })
             },
         },

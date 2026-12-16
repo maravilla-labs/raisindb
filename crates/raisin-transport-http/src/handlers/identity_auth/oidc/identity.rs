@@ -157,6 +157,7 @@ async fn write_identity(
     // Only ever set, never cleared: a later assertion that omits the claim must
     // not undo an earlier verified one. Reaching here at all means the address
     // was verified, or that this provider was already linked.
+    let was_verified = identity.email_verified;
     if result.email_verified {
         identity.email_verified = true;
     }
@@ -175,6 +176,21 @@ async fn write_identity(
     } else {
         "system:oidc_login"
     };
+    super::super::helpers::on_mailbox_proven(
+        &repos.session,
+        None,
+        tenant_id,
+        &identity,
+        was_verified,
+    )
+    .await
+    .map_err(|_| {
+        database(
+            "end the sessions issued before the address was proven",
+            "revoke failed",
+        )
+    })?;
+
     repos
         .identity
         .upsert(tenant_id, &identity, actor)

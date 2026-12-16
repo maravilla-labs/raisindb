@@ -978,6 +978,17 @@ pub trait FunctionApi: Send + Sync {
     /// [`identity_find_by_email`]: FunctionApi::identity_find_by_email
     async fn identity_update(&self, id: &str, patch: Value) -> Result<Value>;
 
+    /// Create a tenant identity for `email` (no password, unverified).
+    ///
+    /// Gated by [`IdentityPolicy`](crate::types::IdentityPolicy): needs
+    /// `enabled` and `create`, and `sign_in_on_create` when `opts.sign_in` is
+    /// set. `opts` accepts only `display_name` and `sign_in`. An address that
+    /// already has an identity is refused with `[identities:exists]` and the
+    /// existing identity is neither returned nor changed. With `sign_in: true`
+    /// the result carries a one-time `sign_in_token` (valid 5 minutes) for the
+    /// NEW identity, redeemable at `verify_path`.
+    async fn identity_create(&self, email: &str, opts: Value) -> Result<Value>;
+
     // ========== Crypto Operations (native primitives) ==========
 
     /// Verify an RS256/ES256-signed JWT/OIDC token against a JWKS.

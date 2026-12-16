@@ -1109,6 +1109,26 @@ impl FunctionApi for MockFunctionApi {
         }))
     }
 
+    async fn identity_create(&self, email: &str, opts: Value) -> Result<Value> {
+        self.check_all_errors()?;
+        let sign_in = opts
+            .get("sign_in")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut out = serde_json::json!({
+            "id": "mock-identity",
+            "email": email.trim().to_lowercase(),
+            "email_verified": false,
+            "display_name": opts.get("display_name").cloned().unwrap_or(Value::Null),
+            "has_password": false,
+        });
+        if sign_in {
+            out["sign_in_token"] = Value::String("mock-sign-in-token".to_string());
+            out["verify_path"] = Value::String("/auth/mock/magic-link/verify".to_string());
+        }
+        Ok(out)
+    }
+
     async fn email_send(&self, message: Value) -> Result<Value> {
         self.check_all_errors()?;
         if self.email_hangs {

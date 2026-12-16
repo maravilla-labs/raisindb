@@ -26,7 +26,10 @@ use raisin_rocksdb::repositories::IdentityRepository;
 use raisin_storage::{NodeRepository, Storage, StorageScope};
 use serde_json::Value;
 
-use crate::api::{IdentityFindByEmailCallback, IdentityPatch, IdentityUpdateCallback};
+use crate::api::{
+    IdentityCreateCallback, IdentityCreateOpts, IdentityFindByEmailCallback, IdentityPatch,
+    IdentityUpdateCallback,
+};
 
 /// Workspace holding `raisin:User` nodes.
 const ACCESS_CONTROL_WORKSPACE: &str = "raisin:access_control";
@@ -66,6 +69,146 @@ pub fn create_identity_find_by_email(
         Box::pin(async move {
             let found = repo.find_by_email(&tenant_id, &email).await?;
             Ok(found.as_ref().map(public_shape))
+        })
+    })
+}
+
+/// How long the sign-in token minted by `identities.create(.., { sign_in })`
+/// lives. Short on purpose: it is redeemed within the same invite-accept
+/// request round trip, never mailed.
+const SIGN_IN_TOKEN_MINUTES: i64 = 5;
+
+/// Create an identity for `email` and, when `opts.sign_in`, mint ONE standard
+/// function sign-in token for it (NOT a magic link: see `FUNCTION_SIGN_IN_PURPOSE`). Pure repository logic so it is testable without a
+/// node store; the token is persisted through `mint`.
+///
+/// The address check and the write are one atomic step ([`IdentityRepository::create_if_email_free`]) and it answers only
+/// `[identities:exists]`: the existing identity is never returned or touched,
+/// and no token is ever minted for it. That is what stops `sign_in` from being
+/// an account-takeover primitive.
+pub async fn create_identity_record(
+    repo: &IdentityRepository,
+    tenant_id: &str,
+    email: &str,
+    opts: &IdentityCreateOpts,
+    actor: &str,
+) -> raisin_error::Result<Identity> {
+    let mut identity = Identity::new(
+        uuid::Uuid::new_v4().to_string(),
+        tenant_id.to_string(),
+        email.to_string(),
+    );
+    // Created, not verified: only redeeming a token that arrived in the mailbox
+    // (the magic-link verify) marks an address verified.
+    identity.email_verified = false;
+    identity.display_name = opts.display_name.clone().filter(|n| !n.is_empty());
+    // Atomic with the address check (one lock per address), so two concurrent creates cannot both succeed.
+    if !repo
+        .create_if_email_free(tenant_id, &identity, actor)
+        .await?
+    {
+        return Err(raisin_error::Error::Conflict(
+            "[identities:exists] an identity already exists for this address".to_string(),
+        ));
+    }
+    repo.get(tenant_id, &identity.identity_id)
+        .await?
+        .ok_or_else(|| {
+            raisin_error::Error::Internal("identity vanished between write and read-back".into())
+        })
+}
+
+/// Build (but do not persist) the sign-in token for a just-created identity.
+/// Returns the plaintext token and the record to store (hash only).
+pub fn build_sign_in_token(
+    tenant_id: &str,
+    identity: &Identity,
+    issuer: &str,
+) -> raisin_error::Result<(String, raisin_models::auth::OneTimeToken)> {
+    use raisin_auth::strategies::MagicLinkStrategy;
+    use raisin_models::auth::{OneTimeToken, TokenPurpose};
+    use raisin_models::timestamp::StorageTimestamp;
+
+    let (token, token_hash, token_prefix) = MagicLinkStrategy::generate_token()
+        .map_err(|e| raisin_error::Error::Internal(format!("token generation failed: {e}")))?;
+    let expires_at = StorageTimestamp::from_nanos(
+        StorageTimestamp::now().timestamp_nanos() + SIGN_IN_TOKEN_MINUTES * 60 * 1_000_000_000,
+    )
+    .ok_or_else(|| raisin_error::Error::Internal("cannot compute token expiry".into()))?;
+    let mut record = OneTimeToken::new(
+        uuid::Uuid::new_v4().to_string(),
+        tenant_id.to_string(),
+        token_hash,
+        token_prefix,
+        // NOT TokenPurpose::MagicLink: a function vouched for this address, the mailbox was not proven. See
+        // FUNCTION_SIGN_IN_PURPOSE for what that changes at redemption.
+        TokenPurpose::Custom {
+            name: raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE.to_string(),
+        },
+        identity.email.clone(),
+        expires_at,
+    );
+    record
+        .context
+        .insert("issuer".to_string(), serde_json::json!(issuer));
+    record
+        .context
+        .insert("reason".to_string(), serde_json::json!("function_sign_in"));
+    // Bound to THIS identity: the verify step loads it by id, never by email.
+    record.identity_id = Some(identity.identity_id.clone());
+    Ok((token, record))
+}
+
+pub fn create_identity_create(
+    repo: Arc<IdentityRepository>,
+    token_storage: Option<Arc<raisin_rocksdb::RocksDBStorage>>,
+    tenant_id: String,
+    repo_id: String,
+    auth_context: Option<AuthContext>,
+    function_path: Option<String>,
+) -> IdentityCreateCallback {
+    let actor = match (&function_path, actor_of(&auth_context)) {
+        (Some(f), caller) if caller == "function" => format!("function:{f}"),
+        (Some(f), caller) => format!("function:{f} (as {caller})"),
+        (None, caller) => caller,
+    };
+    Arc::new(move |email: String, opts: IdentityCreateOpts| {
+        let repo = repo.clone();
+        let token_storage = token_storage.clone();
+        let tenant_id = tenant_id.clone();
+        let repo_id = repo_id.clone();
+        let actor = actor.clone();
+        Box::pin(async move {
+            // Fail BEFORE creating anything if a token was asked for and
+            // cannot be stored: no half-created account.
+            let store = if opts.sign_in {
+                let storage = token_storage.ok_or_else(|| {
+                    raisin_error::Error::Validation(
+                        "Identity store not available on this execution path \
+                         (cannot mint a sign-in token)"
+                            .to_string(),
+                    )
+                })?;
+                Some(raisin_rocksdb::OneTimeTokenStore::new(
+                    storage,
+                    tenant_id.clone(),
+                    repo_id.clone(),
+                ))
+            } else {
+                None
+            };
+
+            let identity = create_identity_record(&repo, &tenant_id, &email, &opts, &actor).await?;
+            let mut out = public_shape(&identity);
+
+            if let Some(store) = store {
+                let (token, record) = build_sign_in_token(&tenant_id, &identity, &opts.issuer)?;
+                store.create(&record).await?;
+                out["sign_in_token"] = Value::String(token);
+                out["verify_path"] =
+                    Value::String(format!("/auth/{repo_id}/function-sign-in/verify"));
+            }
+            Ok(out)
         })
     })
 }
@@ -405,6 +548,154 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, raisin_error::Error::NotFound(_)), "{err}");
+    }
+
+    // ---- identities.create ----
+
+    fn opts(display: Option<&str>, sign_in: bool) -> IdentityCreateOpts {
+        IdentityCreateOpts {
+            display_name: display.map(str::to_string),
+            sign_in,
+            issuer: "/lib/f".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_makes_an_unverified_passwordless_identity() {
+        let (_d, repo) = repo();
+        let created = create_identity_record(
+            &repo,
+            "t",
+            "new@example.com",
+            &opts(Some("New Person"), false),
+            "function:/f",
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.email, "new@example.com");
+        assert!(!created.email_verified);
+        assert!(created.is_active);
+        assert_eq!(created.display_name.as_deref(), Some("New Person"));
+        let shape = public_shape(&created);
+        assert_eq!(shape["has_password"], false);
+        assert_eq!(
+            repo.find_by_email("t", "new@example.com")
+                .await
+                .unwrap()
+                .unwrap()
+                .identity_id,
+            created.identity_id
+        );
+    }
+
+    #[tokio::test]
+    async fn create_for_an_existing_address_is_refused_and_leaves_it_untouched() {
+        let (_d, repo) = repo();
+        seed(&repo, "id-1", "a@example.com").await;
+        let before = repo.get("t", "id-1").await.unwrap().unwrap();
+
+        let err = create_identity_record(
+            &repo,
+            "t",
+            "a@example.com",
+            &opts(Some("Takeover"), true),
+            "function:/f",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, raisin_error::Error::Conflict(_)), "{err}");
+        assert!(err.to_string().contains("[identities:exists]"), "{err}");
+        assert!(
+            !err.to_string().contains("id-1"),
+            "the existing identity must not leak"
+        );
+
+        let after = repo.get("t", "id-1").await.unwrap().unwrap();
+        assert_eq!(after.display_name, before.display_name);
+        assert_eq!(after.email_verified, before.email_verified);
+    }
+
+    /// The token minted for a new identity is a FUNCTION sign-in token, never a magic link (so the magic-link verify refuses it
+    /// and the engine never treats the mailbox as proven): found by the same prefix+hash lookup, valid, bound to the identity
+    /// and its address, tagged with the issuing function, and five minutes long. (Storing, single use and replay of such
+    /// a token are covered against real storage by raisin-rocksdb's one_time_token_store tests.)
+    #[tokio::test]
+    async fn sign_in_token_is_identity_bound_and_short_lived() {
+        use raisin_auth::strategies::MagicLinkStrategy;
+        use raisin_models::auth::TokenPurpose;
+
+        let (_d, repo) = repo();
+        let identity =
+            create_identity_record(&repo, "t", "invitee@example.com", &opts(None, true), "f")
+                .await
+                .unwrap();
+        let (token, record) = build_sign_in_token("t", &identity, "/lib/f/accept").unwrap();
+
+        assert_eq!(
+            MagicLinkStrategy::extract_prefix(&token).unwrap(),
+            record.token_prefix
+        );
+        assert_eq!(MagicLinkStrategy::hash_token(&token), record.token_hash);
+        assert_ne!(record.token_hash, token, "only the hash is stored");
+        assert_eq!(
+            record.purpose,
+            TokenPurpose::Custom {
+                name: raisin_models::auth::FUNCTION_SIGN_IN_PURPOSE.to_string()
+            }
+        );
+        assert_ne!(
+            record.purpose,
+            TokenPurpose::MagicLink,
+            "must never be redeemable as a magic link"
+        );
+        assert_eq!(record.context["issuer"], "/lib/f/accept");
+        assert!(record.is_valid() && !record.used);
+        assert_eq!(
+            record.identity_id.as_deref(),
+            Some(identity.identity_id.as_str())
+        );
+        assert_eq!(record.email, "invitee@example.com");
+        let ttl_ns = record.expires_at.timestamp_nanos() - record.created_at.timestamp_nanos();
+        assert!(
+            (299_000_000_000..=301_000_000_000).contains(&ttl_ns),
+            "ttl must be 5 minutes, was {ttl_ns}ns"
+        );
+        // two mints never collide
+        let (t2, _) = build_sign_in_token("t", &identity, "/lib/f/accept").unwrap();
+        assert_ne!(token, t2);
+    }
+
+    #[tokio::test]
+    async fn sign_in_without_token_storage_creates_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = Arc::new(raisin_rocksdb::RocksDBStorage::new(dir.path()).unwrap());
+        let repo = Arc::new(storage.identity_repository());
+        let cb = create_identity_create(repo.clone(), None, "t".into(), "r".into(), None, None);
+        assert!(cb("x@example.com".to_string(), opts(None, true))
+            .await
+            .is_err());
+        assert!(repo
+            .find_by_email("t", "x@example.com")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn an_expired_token_is_not_valid() {
+        use raisin_models::auth::{OneTimeToken, TokenPurpose};
+        use raisin_models::timestamp::StorageTimestamp;
+        let t = OneTimeToken::new(
+            "id".into(),
+            "t".into(),
+            "h".into(),
+            "p".into(),
+            TokenPurpose::MagicLink,
+            "a@example.com".into(),
+            StorageTimestamp::from_nanos(StorageTimestamp::now().timestamp_nanos() - 1_000_000_000)
+                .unwrap(),
+        );
+        assert!(!t.is_valid());
     }
 
     #[test]

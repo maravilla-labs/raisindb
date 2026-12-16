@@ -50,6 +50,8 @@ pub use callbacks::{
     FunctionExecuteCallback,
     FunctionExecuteContext,
     HttpRequestCallback,
+    IdentityCreateCallback,
+    IdentityCreateOpts,
     IdentityFindByEmailCallback,
     IdentityPatch,
     IdentityUpdateCallback,

@@ -10,7 +10,48 @@ use raisin_models::auth::Identity;
 use raisin_replication::OpType;
 use tracing::{debug, error, info};
 
+/// Writers of the same (tenant, address) are serialised on one of these, so a "check that nobody holds this address, then write"
+/// ([`IdentityRepository::create_if_email_free`]) cannot interleave with another create or upsert of the same address. Sharded by
+/// hash: unrelated addresses rarely share a shard, and a shared one is held only for one RocksDB write plus its op capture. The
+/// repository is built per request, so the locks are process-wide.
+const EMAIL_LOCK_SHARDS: usize = 64;
+
+fn email_lock(tenant_id: &str, email: &str) -> &'static tokio::sync::Mutex<()> {
+    use std::hash::{Hash, Hasher};
+    static LOCKS: std::sync::OnceLock<Vec<tokio::sync::Mutex<()>>> = std::sync::OnceLock::new();
+    let locks = LOCKS.get_or_init(|| {
+        (0..EMAIL_LOCK_SHARDS)
+            .map(|_| tokio::sync::Mutex::new(()))
+            .collect()
+    });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tenant_id.hash(&mut h);
+    email.to_lowercase().hash(&mut h);
+    &locks[(h.finish() as usize) % EMAIL_LOCK_SHARDS]
+}
+
 impl IdentityRepository {
+    /// Create an identity only if no identity holds its address: the check and the write happen under the address's lock, so two
+    /// concurrent creates (or a create racing a registration, which also goes through [`Self::upsert`]) cannot both win.
+    /// `Ok(false)` when the address is taken; nothing is written then.
+    pub async fn create_if_email_free(
+        &self,
+        tenant_id: &str,
+        identity: &Identity,
+        actor: &str,
+    ) -> Result<bool> {
+        let _guard = email_lock(tenant_id, &identity.email).lock().await;
+        if self
+            .find_by_email(tenant_id, &identity.email)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+        self.upsert_unlocked(tenant_id, identity, actor).await?;
+        Ok(true)
+    }
+
     /// Create or update an identity.
     ///
     /// This method:
@@ -18,8 +59,37 @@ impl IdentityRepository {
     /// 2. Updates the email index for lookup
     /// 3. Captures the operation to the OpLog for replication
     pub async fn upsert(&self, tenant_id: &str, identity: &Identity, actor: &str) -> Result<()> {
+        let _guard = email_lock(tenant_id, &identity.email).lock().await;
+        self.upsert_unlocked(tenant_id, identity, actor).await
+    }
+
+    async fn upsert_unlocked(
+        &self,
+        tenant_id: &str,
+        identity: &Identity,
+        actor: &str,
+    ) -> Result<()> {
         let cf = self.cf_identities()?;
         let cf_email = self.cf_email_index()?;
+
+        // One address, one identity: whatever path writes (register, magic link, OIDC, token exchange, admin), the address must not
+        // already belong to ANOTHER identity. The caller holds the address lock, so this read cannot interleave with another write.
+        if let Some(holder) = self
+            .db
+            .get_cf(
+                cf_email,
+                keys::identity_email_index_key(tenant_id, &identity.email.to_lowercase()),
+            )
+            .map_err(|e| {
+                raisin_error::Error::storage(format!("Failed to read email index: {}", e))
+            })?
+        {
+            if holder.as_slice() != identity.identity_id.as_bytes() {
+                return Err(raisin_error::Error::Conflict(
+                    "[identities:exists] an identity already exists for this address".to_string(),
+                ));
+            }
+        }
 
         // Check for existing identity to handle email changes
         let old_email = self

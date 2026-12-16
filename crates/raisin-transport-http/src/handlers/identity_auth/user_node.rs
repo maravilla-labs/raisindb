@@ -241,6 +241,21 @@ fn prop_str<'a>(node: &'a raisin_models::nodes::Node, key: &str) -> Option<&'a s
     }
 }
 
+/// The only repository default a group invitee gets.
+pub(super) const GROUP_INVITEE_ROLE: &str = "authenticated_user";
+
+/// `metadata.invited_scope == "group"` on the user node: written only by the invite verb (system context) when it pre-creates the
+/// account of a group invite.
+#[cfg_attr(not(feature = "storage-rocksdb"), allow(dead_code))]
+pub(super) fn is_group_invitee(node: &raisin_models::nodes::Node) -> bool {
+    use raisin_models::nodes::properties::PropertyValue;
+    matches!(
+        node.properties.get("metadata"),
+        Some(PropertyValue::Object(m))
+            if matches!(m.get("invited_scope"), Some(PropertyValue::String(v)) if v == "group")
+    )
+}
+
 /// Union `default_roles` into an existing roles array.
 ///
 /// Returns `None` when nothing would change, so the caller can skip the write.
@@ -312,6 +327,20 @@ async fn reconcile_user_node(
     found_by: &str,
 ) -> Result<Option<String>, String> {
     use raisin_models::nodes::properties::PropertyValue;
+
+    // A user a GROUP INVITE created holds exactly `authenticated_user` from the repository's sign-in defaults (the group is added
+    // by the invite, nothing else). Only the pre-created node carries the mark; every other user keeps the repository's defaults.
+    let narrowed;
+    let default_roles: &[String] = if is_group_invitee(&existing) {
+        narrowed = default_roles
+            .iter()
+            .filter(|r| r.as_str() == GROUP_INVITEE_ROLE)
+            .cloned()
+            .collect::<Vec<_>>();
+        &narrowed
+    } else {
+        default_roles
+    };
 
     // Cloned up front so the immutable borrows below don't fight the move.
     let path = existing.path.clone();
@@ -755,6 +784,43 @@ pub async fn lookup_user_home(
 mod tests {
     use super::*;
     use raisin_models::nodes::properties::PropertyValue;
+
+    fn node_with_scope(scope: Option<&str>) -> raisin_models::nodes::Node {
+        let mut n = raisin_models::nodes::Node::default();
+        if let Some(v) = scope {
+            let mut m = std::collections::HashMap::new();
+            m.insert(
+                "invited_scope".to_string(),
+                PropertyValue::String(v.to_string()),
+            );
+            n.properties
+                .insert("metadata".to_string(), PropertyValue::Object(m));
+        }
+        n
+    }
+
+    #[test]
+    fn only_a_group_invite_mark_narrows_the_sign_in_defaults() {
+        assert!(is_group_invitee(&node_with_scope(Some("group"))));
+        assert!(!is_group_invitee(&node_with_scope(Some("staff"))));
+        assert!(!is_group_invitee(&node_with_scope(None)));
+        // what the narrowed defaults add to an invitee's empty roles: authenticated_user only, never the repo's studio roles or viewer
+        let repo_defaults = vec![
+            "viewer".to_string(),
+            "authenticated_user".to_string(),
+            "studio_draft_writer".to_string(),
+        ];
+        let narrowed: Vec<String> = repo_defaults
+            .iter()
+            .filter(|r| r.as_str() == GROUP_INVITEE_ROLE)
+            .cloned()
+            .collect();
+        let merged = union_roles(&[], &narrowed).unwrap();
+        assert_eq!(
+            merged,
+            vec![PropertyValue::String("authenticated_user".into())]
+        );
+    }
 
     const ME: &str = "identity-new";
     const OTHER: &str = "identity-old";

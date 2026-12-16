@@ -342,6 +342,7 @@ pub async fn update_identity_user(
 
     // Track original active status for cascade detection
     let was_active = identity.is_active;
+    let was_verified = identity.email_verified;
 
     // Update fields if provided
     if let Some(display_name) = req.display_name {
@@ -383,6 +384,19 @@ pub async fn update_identity_user(
     let active_changed = identity.is_active != was_active;
 
     // Save updated identity
+    // An admin marking the address verified is a first proof of the mailbox like any other: end what a function vouched for.
+    crate::handlers::identity_auth::helpers::on_mailbox_proven(
+        &raisin_rocksdb::repositories::SessionRepository::new(
+            rocksdb_storage.db().clone(),
+            rocksdb_storage.operation_capture().clone(),
+        ),
+        None,
+        &tenant_id,
+        &identity,
+        was_verified,
+    )
+    .await?;
+
     identity_repo
         .upsert(&tenant_id, &identity, "admin:update")
         .await

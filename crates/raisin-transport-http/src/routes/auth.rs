@@ -174,6 +174,11 @@ pub(crate) fn auth_routes(state: &AppState) -> Router<AppState> {
             "/auth/{repo}/magic-link/verify",
             get(crate::handlers::identity_auth::verify_magic_link_for_repo),
         )
+        // A sign-in token minted by a function with the typed grant (an invite). Not a magic link: see FUNCTION_SIGN_IN_PURPOSE.
+        .route(
+            "/auth/{repo}/function-sign-in/verify",
+            get(crate::handlers::identity_auth::verify_function_sign_in_for_repo),
+        )
         .route(
             "/auth/{repo}/providers",
             get(crate::handlers::identity_auth::get_providers_for_repo),

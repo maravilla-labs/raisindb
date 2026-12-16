@@ -293,6 +293,17 @@ pub enum TokenPurpose {
     Custom { name: String },
 }
 
+/// The `Custom` purpose name of a token minted by `raisin.identities.create(.., { sign_in: true })`.
+///
+/// It is NOT a magic link: nobody proved a mailbox, a function with a typed grant vouched for the invitee. It is redeemed at
+/// `GET /auth/{repo}/function-sign-in/verify`, which does not set `email_verified` and issues a session of strategy
+/// [`FUNCTION_SIGN_IN_STRATEGY`]. The magic-link verify refuses it, and redeeming a REAL magic link for the address revokes the
+/// sessions this one issued.
+pub const FUNCTION_SIGN_IN_PURPOSE: &str = "function_sign_in";
+
+/// The session strategy of a session issued from a function-minted sign-in token.
+pub const FUNCTION_SIGN_IN_STRATEGY: &str = "function_sign_in";
+
 impl TokenPurpose {
     /// Get default expiration in minutes for each purpose
     pub fn default_expiration_minutes(&self) -> u64 {
