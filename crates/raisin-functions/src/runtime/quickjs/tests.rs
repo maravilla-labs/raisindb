@@ -2507,7 +2507,7 @@ async fn test_raisin_api_surface_snapshot() {
     // use, but not who it is: the identity lives in /config/email, so there is
     // deliberately no per-call "from" surface to widen this to.
     expect("email", vec!["providers", "send"]);
-    expect("identities", vec!["findByEmail", "update"]);
+    expect("identities", vec!["create", "findByEmail", "update"]);
     expect(
         "pdf",
         vec!["extractText", "getPageCount", "ocr", "processFromStorage"],
