@@ -12,6 +12,8 @@ use crate::manifest::WorkspacePatch;
 pub enum PatchOperation {
     /// Add node types to allowed_node_types
     AddAllowedNodeTypes(Vec<String>),
+    /// Add node types to allowed_root_node_types
+    AddAllowedRootNodeTypes(Vec<String>),
 }
 
 /// Workspace patcher for applying package patches
@@ -31,6 +33,13 @@ impl WorkspacePatcher {
             if !patch.allowed_node_types.add.is_empty() {
                 ops.push(PatchOperation::AddAllowedNodeTypes(
                     patch.allowed_node_types.add.clone(),
+                ));
+            }
+
+            // Add allowed_root_node_types patch
+            if !patch.allowed_root_node_types.add.is_empty() {
+                ops.push(PatchOperation::AddAllowedRootNodeTypes(
+                    patch.allowed_root_node_types.add.clone(),
                 ));
             }
 
@@ -65,28 +74,31 @@ impl WorkspacePatcher {
         };
 
         for op in operations {
-            match op {
-                PatchOperation::AddAllowedNodeTypes(node_types) => {
-                    // Get or create allowed_node_types array
-                    let allowed = config
-                        .as_object_mut()
-                        .ok_or_else(|| {
-                            PackageError::InvalidPackage("Workspace config is not an object".into())
-                        })?
-                        .entry("allowed_node_types")
-                        .or_insert(serde_json::json!([]));
+            let (key, node_types) = match op {
+                PatchOperation::AddAllowedNodeTypes(types) => ("allowed_node_types", types),
+                PatchOperation::AddAllowedRootNodeTypes(types) => {
+                    ("allowed_root_node_types", types)
+                }
+            };
 
-                    let arr = allowed.as_array_mut().ok_or_else(|| {
-                        PackageError::InvalidPackage("allowed_node_types is not an array".into())
-                    })?;
+            // Get or create the array
+            let allowed = config
+                .as_object_mut()
+                .ok_or_else(|| {
+                    PackageError::InvalidPackage("Workspace config is not an object".into())
+                })?
+                .entry(key)
+                .or_insert(serde_json::json!([]));
 
-                    // Add new node types (avoid duplicates)
-                    for nt in node_types {
-                        let nt_value = serde_json::Value::String(nt.clone());
-                        if !arr.contains(&nt_value) {
-                            arr.push(nt_value);
-                        }
-                    }
+            let arr = allowed
+                .as_array_mut()
+                .ok_or_else(|| PackageError::InvalidPackage(format!("{key} is not an array")))?;
+
+            // Add new node types (avoid duplicates)
+            for nt in node_types {
+                let nt_value = serde_json::Value::String(nt.clone());
+                if !arr.contains(&nt_value) {
+                    arr.push(nt_value);
                 }
             }
         }
@@ -118,6 +130,7 @@ mod tests {
                 allowed_node_types: AllowedNodeTypesPatch {
                     add: vec!["ai:Agent".to_string(), "ai:Chat".to_string()],
                 },
+                allowed_root_node_types: AllowedNodeTypesPatch::default(),
                 default_folder_type: None,
             },
         );
@@ -138,6 +151,7 @@ mod tests {
                 allowed_node_types: AllowedNodeTypesPatch {
                     add: vec!["ai:Agent".to_string()],
                 },
+                allowed_root_node_types: AllowedNodeTypesPatch::default(),
                 default_folder_type: None,
             },
         );
@@ -154,5 +168,40 @@ mod tests {
         let allowed = patched["allowed_node_types"].as_array().unwrap();
         assert!(allowed.contains(&serde_json::json!("ai:Agent")));
         assert!(allowed.contains(&serde_json::json!("raisin:Function")));
+    }
+
+    /// A root-only patch (e.g. a new root folder type on an existing workspace)
+    /// must reach `allowed_root_node_types` and leave `allowed_node_types` alone.
+    #[test]
+    fn test_apply_root_patch() {
+        let mut workspace_patches = HashMap::new();
+        workspace_patches.insert(
+            "pathfinder".to_string(),
+            WorkspacePatch {
+                allowed_node_types: AllowedNodeTypesPatch::default(),
+                allowed_root_node_types: AllowedNodeTypesPatch {
+                    add: vec!["pathfinder:Agents".to_string()],
+                },
+                default_folder_type: None,
+            },
+        );
+
+        let patcher = WorkspacePatcher::from_manifest_patches(&workspace_patches);
+        let config = serde_json::json!({
+            "name": "pathfinder",
+            "allowed_node_types": ["pathfinder:Registry"],
+            "allowed_root_node_types": ["pathfinder:Registry"]
+        });
+
+        let patched = patcher.apply_patches("pathfinder", config).unwrap();
+
+        assert_eq!(
+            patched["allowed_root_node_types"],
+            serde_json::json!(["pathfinder:Registry", "pathfinder:Agents"])
+        );
+        assert_eq!(
+            patched["allowed_node_types"],
+            serde_json::json!(["pathfinder:Registry"])
+        );
     }
 }

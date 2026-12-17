@@ -138,6 +138,10 @@ pub struct WorkspacePatch {
     #[serde(default)]
     pub allowed_node_types: AllowedNodeTypesPatch,
 
+    /// Node types to add to allowed_root_node_types (what may sit at the workspace root)
+    #[serde(default)]
+    pub allowed_root_node_types: AllowedNodeTypesPatch,
+
     /// Default node type for auto-created folders in this workspace
     /// If not specified, defaults to "raisin:Folder"
     #[serde(default)]

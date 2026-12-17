@@ -639,19 +639,7 @@ impl<S: Storage + TransactionalStorage> PackageInstallHandler<S> {
                     .await?;
 
                 if let Some(mut workspace) = existing {
-                    let mut modified = false;
-
-                    // Apply allowed_node_types patch
-                    if let Some(ant_patch) = &patch.allowed_node_types {
-                        if let Some(add_types) = &ant_patch.add {
-                            for type_name in add_types {
-                                if !workspace.allowed_node_types.contains(type_name) {
-                                    workspace.allowed_node_types.push(type_name.clone());
-                                    modified = true;
-                                }
-                            }
-                        }
-                    }
+                    let modified = apply_type_patches(&mut workspace, patch);
 
                     if modified {
                         workspace_repo
@@ -804,6 +792,41 @@ mod processing_rule_shape_tests {
     }
 }
 
+/// Add the types a manifest `workspace_patches` entry declares to a workspace.
+///
+/// Add-only and idempotent: a type already present is left alone, nothing is ever
+/// removed. Covers both lists a package can need to extend on a workspace it did
+/// not create: `allowed_node_types` (what may exist at all) and
+/// `allowed_root_node_types` (what may sit at the root, a separate gate that fails
+/// with "does not allow root nodes of type ..."). Returns whether anything changed.
+fn apply_type_patches(
+    workspace: &mut raisin_models::workspace::Workspace,
+    patch: &super::manifest::WorkspacePatch,
+) -> bool {
+    fn add_missing(
+        list: &mut Vec<String>,
+        add: &Option<super::manifest::AllowedNodeTypesPatch>,
+    ) -> bool {
+        let mut modified = false;
+        if let Some(types) = add.as_ref().and_then(|p| p.add.as_ref()) {
+            for type_name in types {
+                if !list.contains(type_name) {
+                    list.push(type_name.clone());
+                    modified = true;
+                }
+            }
+        }
+        modified
+    }
+
+    let nodes = add_missing(&mut workspace.allowed_node_types, &patch.allowed_node_types);
+    let roots = add_missing(
+        &mut workspace.allowed_root_node_types,
+        &patch.allowed_root_node_types,
+    );
+    nodes || roots
+}
+
 /// Keep the types an installation added when a package re-states a workspace.
 ///
 /// Adds each existing allowed / root type the package does not list, in the
@@ -862,5 +885,115 @@ mod sync_merge_tests {
         live.allowed_node_types = vec!["local:X".into()];
         merge_installation_types(&mut from_package, &live);
         assert_eq!(from_package.allowed_node_types, vec!["*"]);
+    }
+}
+
+#[cfg(test)]
+mod apply_type_patches_tests {
+    use super::super::manifest::{AllowedNodeTypesPatch, PackageManifest, WorkspacePatch};
+    use super::apply_type_patches;
+    use raisin_models::workspace::Workspace;
+
+    fn add(types: &[&str]) -> Option<AllowedNodeTypesPatch> {
+        Some(AllowedNodeTypesPatch {
+            add: Some(types.iter().map(|t| t.to_string()).collect()),
+        })
+    }
+
+    fn workspace(nodes: &[&str], roots: &[&str]) -> Workspace {
+        let mut ws = Workspace::new("pathfinder".to_string());
+        ws.allowed_node_types = nodes.iter().map(|t| t.to_string()).collect();
+        ws.allowed_root_node_types = roots.iter().map(|t| t.to_string()).collect();
+        ws
+    }
+
+    /// The reported failure: a workspace created earlier only allows the old root
+    /// type, so a root folder type shipped later was rejected on every install.
+    #[test]
+    fn root_types_are_added_to_an_existing_workspace() {
+        let mut ws = workspace(&["app:Registry"], &["app:Registry"]);
+        let patch = WorkspacePatch {
+            allowed_node_types: add(&["app:Agents"]),
+            allowed_root_node_types: add(&["app:Agents"]),
+            default_folder_type: None,
+        };
+
+        assert!(apply_type_patches(&mut ws, &patch));
+        assert_eq!(
+            ws.allowed_root_node_types,
+            vec!["app:Registry", "app:Agents"]
+        );
+        assert_eq!(ws.allowed_node_types, vec!["app:Registry", "app:Agents"]);
+    }
+
+    #[test]
+    fn a_root_only_patch_changes_only_the_root_list() {
+        let mut ws = workspace(&["app:Registry", "app:Agents"], &["app:Registry"]);
+        let patch = WorkspacePatch {
+            allowed_node_types: None,
+            allowed_root_node_types: add(&["app:Agents"]),
+            default_folder_type: None,
+        };
+
+        assert!(apply_type_patches(&mut ws, &patch));
+        assert_eq!(
+            ws.allowed_root_node_types,
+            vec!["app:Registry", "app:Agents"]
+        );
+        assert_eq!(ws.allowed_node_types, vec!["app:Registry", "app:Agents"]);
+    }
+
+    /// Re-installing must not duplicate a type or report a change: a no-op patch
+    /// writes nothing and counts as no applied patch.
+    #[test]
+    fn applying_twice_is_a_no_op() {
+        let mut ws = workspace(&["app:Registry"], &["app:Registry"]);
+        let patch = WorkspacePatch {
+            allowed_node_types: add(&["app:Agents"]),
+            allowed_root_node_types: add(&["app:Agents"]),
+            default_folder_type: None,
+        };
+
+        assert!(apply_type_patches(&mut ws, &patch));
+        assert!(!apply_type_patches(&mut ws, &patch));
+        assert_eq!(
+            ws.allowed_root_node_types,
+            vec!["app:Registry", "app:Agents"]
+        );
+        assert_eq!(ws.allowed_node_types, vec!["app:Registry", "app:Agents"]);
+    }
+
+    /// Add-only: a patch never removes or reorders what the workspace has.
+    #[test]
+    fn existing_types_are_kept() {
+        let mut ws = workspace(&["a", "b"], &["a", "z"]);
+        let patch = WorkspacePatch {
+            allowed_node_types: None,
+            allowed_root_node_types: add(&["a", "b"]),
+            default_folder_type: None,
+        };
+
+        assert!(apply_type_patches(&mut ws, &patch));
+        assert_eq!(ws.allowed_root_node_types, vec!["a", "z", "b"]);
+        assert_eq!(ws.allowed_node_types, vec!["a", "b"]);
+    }
+
+    /// The manifest key the Stripe adapter and Pathfinder already write must parse
+    /// into the patch instead of being silently dropped by serde.
+    #[test]
+    fn the_manifest_parses_allowed_root_node_types() {
+        let yaml = "name: p\nversion: 1.0.0\nworkspace_patches:\n  pathfinder:\n    allowed_root_node_types:\n      add:\n        - pathfinder:Agents\n";
+        let manifest: PackageManifest = serde_yaml::from_str(yaml).expect("manifest must parse");
+        let patch = manifest
+            .workspace_patches
+            .unwrap()
+            .remove("pathfinder")
+            .unwrap();
+
+        assert!(patch.allowed_node_types.is_none());
+        assert_eq!(
+            patch.allowed_root_node_types.unwrap().add.unwrap(),
+            vec!["pathfinder:Agents"]
+        );
     }
 }

@@ -57,6 +57,9 @@ pub struct PackageProvides {
 pub struct WorkspacePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_node_types: Option<AllowedNodeTypesPatch>,
+    /// Node types allowed at the workspace root (see the install manifest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_root_node_types: Option<AllowedNodeTypesPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

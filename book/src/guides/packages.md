@@ -906,13 +906,25 @@ workspace_patches:
     allowed_node_types:
       add:
         - blog:Article
+  pathfinder:
+    allowed_root_node_types:      # what may sit at the workspace ROOT
+      add:
+        - pathfinder:Agents
 ```
+
+`allowed_node_types` says which types may exist in the workspace at all.
+`allowed_root_node_types` is a separate gate for the workspace root: a root folder of a type
+that is not listed there is rejected with "does not allow root nodes of type ...". An install
+never overwrites a workspace that already exists, so when a package introduces a new *root*
+type after the workspace was created, patch it in with `allowed_root_node_types`. Both lists
+are add-only: a patch never removes a type, and applying it twice changes nothing.
 
 ### Patch Operations
 
-Currently, workspace patches support one operation:
+Workspace patches support two operations:
 
 - **`AddAllowedNodeTypes`** -- Appends node types to a workspace's `allowed_node_types` list, avoiding duplicates.
+- **`AddAllowedRootNodeTypes`** -- Appends node types to a workspace's `allowed_root_node_types` list (the types allowed at the workspace root), avoiding duplicates.
 
 ```rust
 use raisin_packages::{WorkspacePatcher, PatchOperation};

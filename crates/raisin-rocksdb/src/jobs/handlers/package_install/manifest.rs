@@ -188,6 +188,14 @@ pub struct PackageProvides {
 pub struct WorkspacePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_node_types: Option<AllowedNodeTypesPatch>,
+    /// Node types allowed at the workspace ROOT, added to `allowed_root_node_types`.
+    ///
+    /// A package install never overwrites an existing workspace (skip mode), so a
+    /// root folder type the package introduces later can only reach a workspace
+    /// that already exists through this patch. Same `add:` shape as
+    /// `allowed_node_types`; add-only, never removes a type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_root_node_types: Option<AllowedNodeTypesPatch>,
     /// Default node type for auto-created folders in this workspace
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_folder_type: Option<String>,
